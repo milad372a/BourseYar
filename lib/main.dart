@@ -10,169 +10,271 @@ class BourseYarApp extends StatelessWidget {
   const BourseYarApp({super.key});
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    debugShowCheckedModeBanner: false,
-    title: 'بورس‌یار هوشمند',
-    theme: ThemeData(
-      colorSchemeSeed: const Color(0xff176b55),
-      useMaterial3: true,
-    ),
-    home: const HomePage(),
-  );
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'بورس‌یار هوشمند',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF176B55),
+        ),
+        useMaterial3: true,
+      ),
+      home: const MainPage(),
+    );
+  }
 }
 
 class Stock {
   final String symbol;
-  final String code;
-  double? last;
-  double? close;
-  String? error;
-  DateTime? updated;
+  final String name;
+  final String instrumentCode;
 
-  Stock({required this.symbol, required this.code});
+  double? lastPrice;
+  double? closingPrice;
+  double? changePercent;
+  double? volume;
+  double? value;
+  String? error;
+
+  Stock({
+    required this.symbol,
+    required this.name,
+    required this.instrumentCode,
+  });
 }
 
 class TsetmcApi {
-  static const base = 'https://cdn.tsetmc.com/api';
+  static const headers = {
+    'User-Agent': 'Mozilla/5.0',
+    'Accept': 'application/json, text/plain, */*',
+  };
 
   static Future<List<Stock>> search(String query) async {
-    final url = Uri.parse(
-      '$base/Instrument/GetInstrumentSearch/${Uri.encodeComponent(query)}',
+    final uri = Uri.parse(
+      'https://cdn.tsetmc.com/api/Instrument/GetInstrumentSearch/${Uri.encodeComponent(query)}',
     );
 
-    final r = await http.get(url, headers: {
-      'User-Agent': 'Mozilla/5.0',
-      'Accept': 'application/json',
-    });
+    final response = await http
+        .get(uri, headers: headers)
+        .timeout(const Duration(seconds: 15));
 
-    if (r.statusCode != 200) {
-      throw Exception('پاسخ سرور: ${r.statusCode}');
+    if (response.statusCode != 200) {
+      throw Exception('خطای دریافت نمادها');
     }
 
-    final json = jsonDecode(utf8.decode(r.bodyBytes));
-    final found = <Stock>[];
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    final rows = findMaps(decoded);
+    final results = <Stock>[];
 
-    void scan(dynamic x) {
-      if (x is Map) {
-        final m = Map<String, dynamic>.from(x);
-        final code = m['insCode'] ?? m['InsCode'] ?? m['inscode'];
-        final name = m['lVal18AFC'] ??
-            m['LVal18afc'] ??
-            m['symbol'] ??
-            m['Symbol'] ??
-            m['lVal30'];
+    for (final row in rows) {
+      final code = first(row, [
+        'insCode',
+        'instrumentCode',
+        'InsCode',
+      ]);
 
-        if (code != null && name != null) {
-          found.add(Stock(symbol: '$name', code: '$code'));
-        }
+      final symbol = first(row, [
+        'lVal18AFC',
+        'symbol',
+        'Symbol',
+        'instrumentName',
+      ]);
 
-        for (final v in m.values) {
-          if (v is Map || v is List) scan(v);
-        }
-      } else if (x is List) {
-        for (final v in x) {
-          if (v is Map || v is List) scan(v);
-        }
-      }
+      if (code.isEmpty || symbol.isEmpty) continue;
+
+      results.add(
+        Stock(
+          symbol: symbol,
+          name: first(row, [
+            'lVal30',
+            'name',
+            'InstrumentTitle',
+          ]),
+          instrumentCode: code,
+        ),
+      );
     }
-
-    scan(json);
 
     final unique = <String, Stock>{};
-    for (final s in found) {
-      unique[s.code] = s;
+
+    for (final stock in results) {
+      unique[stock.instrumentCode] = stock;
     }
 
-    return unique.values.take(20).toList();
+    return unique.values.take(30).toList();
   }
 
-  static Future<void> quote(Stock s) async {
-    final url = Uri.parse(
-      '$base/ClosingPrice/GetClosingPriceInfo/${s.code}',
+  static Future<void> update(Stock stock) async {
+    final uri = Uri.parse(
+      'https://cdn.tsetmc.com/api/ClosingPrice/GetClosingPriceInfo/${stock.instrumentCode}',
     );
 
-    final r = await http.get(url, headers: {
-      'User-Agent': 'Mozilla/5.0',
-      'Accept': 'application/json',
-    });
+    final response = await http
+        .get(uri, headers: headers)
+        .timeout(const Duration(seconds: 15));
 
-    if (r.statusCode != 200) {
-      throw Exception('پاسخ سرور: ${r.statusCode}');
+    if (response.statusCode != 200) {
+      throw Exception('خطای دریافت قیمت');
     }
 
-    final json = jsonDecode(utf8.decode(r.bodyBytes));
-    Map<String, dynamic>? result;
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    final map = findBestMap(decoded);
 
-    void scan(dynamic x) {
-      if (result != null) return;
+    if (map == null) {
+      throw Exception('اطلاعات قیمت قابل شناسایی نیست');
+    }
 
-      if (x is Map) {
-        final m = Map<String, dynamic>.from(x);
+    final last = number(map, [
+      'pDrCotVal',
+      'lastPrice',
+      'LastPrice',
+    ]);
 
-        if (m.containsKey('pDrCotVal') ||
-            m.containsKey('pl') ||
-            m.containsKey('pClosing') ||
-            m.containsKey('pc')) {
-          result = m;
-          return;
+    final close = number(map, [
+      'pClosing',
+      'closingPrice',
+      'ClosingPrice',
+    ]);
+
+    stock.lastPrice = last;
+    stock.closingPrice = close;
+
+    stock.volume = number(map, [
+      'zTotTran',
+      'volume',
+      'Volume',
+      'qTotTran5J',
+    ]);
+
+    stock.value = number(map, [
+      'qTotCap',
+      'value',
+      'Value',
+    ]);
+
+    if (last != null && close != null && close != 0) {
+      stock.changePercent = ((last - close) / close) * 100;
+    }
+
+    stock.error = null;
+  }
+
+  static List<Map<String, dynamic>> findMaps(dynamic value) {
+    final found = <Map<String, dynamic>>[];
+
+    void walk(dynamic item) {
+      if (item is Map) {
+        final map = Map<String, dynamic>.from(item);
+
+        if (map.keys.any((k) =>
+            ['insCode', 'instrumentCode', 'InsCode'].contains(k))) {
+          found.add(map);
         }
 
-        for (final v in m.values) {
-          if (v is Map || v is List) scan(v);
+        for (final v in item.values) {
+          walk(v);
         }
-      } else if (x is List) {
-        for (final v in x) {
-          if (v is Map || v is List) scan(v);
+      } else if (item is List) {
+        for (final v in item) {
+          walk(v);
         }
       }
     }
 
-    scan(json);
+    walk(value);
+    return found;
+  }
 
-    if (result == null) {
-      throw Exception('قیمت در پاسخ پیدا نشد');
+  static Map<String, dynamic>? findBestMap(dynamic value) {
+    Map<String, dynamic>? best;
+
+    void walk(dynamic item) {
+      if (item is Map) {
+        final map = Map<String, dynamic>.from(item);
+
+        if (map.keys.any((k) =>
+            ['pClosing', 'pDrCotVal', 'closingPrice'].contains(k))) {
+          best = map;
+        }
+
+        for (final v in item.values) {
+          walk(v);
+        }
+      } else if (item is List) {
+        for (final v in item) {
+          walk(v);
+        }
+      }
     }
 
-    s.last = double.tryParse(
-      '${result!['pDrCotVal'] ?? result!['pl']}',
-    );
+    walk(value);
+    return best;
+  }
 
-    s.close = double.tryParse(
-      '${result!['pClosing'] ?? result!['pc']}',
-    );
+  static String first(
+    Map<String, dynamic> map,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      final value = map[key];
 
-    s.updated = DateTime.now();
-    s.error = null;
+      if (value != null && value.toString().trim().isNotEmpty) {
+        return value.toString();
+      }
+    }
+
+    return '';
+  }
+
+  static double? number(
+    Map<String, dynamic> map,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      final value = map[key];
+
+      if (value is num) return value.toDouble();
+
+      if (value != null) {
+        final parsed = double.tryParse(
+          value.toString().replaceAll(',', ''),
+        );
+
+        if (parsed != null) return parsed;
+      }
+    }
+
+    return null;
   }
 }
 
-class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+class MainPage extends StatefulWidget {
+  const MainPage({super.key});
 
   @override
-  State<HomePage> createState() => _HomePageState();
+  State<MainPage> createState() => _MainPageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _MainPageState extends State<MainPage> {
   int selected = 0;
 
-  final search = TextEditingController();
-  final stocks = <Stock>[];
+  final List<Stock> watchlist = [];
+  final TextEditingController searchController =
+      TextEditingController();
 
   Timer? timer;
-  bool loading = false;
 
-  String message = 'برای شروع، نماد را جست‌وجو کن.';
+  bool searching = false;
+  bool refreshing = false;
 
-  final sections = const [
-    'خانه',
-    'فیلتر و غربالگری سهام',
-    'تحلیل تکنیکال',
-    'تابلوخوانی',
-    'سبد مجازی',
-    'هشدارهای بازار',
-    'آزمون‌های استراتژی',
-  ];
+  String status =
+      'برای شروع، نماد موردنظر را جست‌وجو کنید.';
+
+  String sortBy = 'تغییر قیمت';
+  String filter = 'همه';
+
+  double minVolume = 0;
 
   @override
   void initState() {
@@ -180,264 +282,515 @@ class _HomePageState extends State<HomePage> {
 
     timer = Timer.periodic(
       const Duration(seconds: 60),
-      (_) => refreshAll(),
+      (_) => refreshAll(silent: true),
     );
   }
 
   @override
   void dispose() {
     timer?.cancel();
-    search.dispose();
+    searchController.dispose();
     super.dispose();
   }
 
-  String price(double? n) {
-    return n == null ? '—' : n.toStringAsFixed(0);
-  }
+  Future<void> searchStock() async {
+    final query = searchController.text.trim();
 
-  Future<void> findSymbol() async {
-    final q = search.text.trim();
-
-    if (q.isEmpty) return;
+    if (query.isEmpty) {
+      setState(() {
+        status = 'ابتدا نام یا نماد را وارد کنید.';
+      });
+      return;
+    }
 
     setState(() {
-      loading = true;
-      message = 'در حال جست‌وجو...';
+      searching = true;
+      status = 'در حال جست‌وجوی نمادها...';
     });
 
     try {
-      final results = await TsetmcApi.search(q);
+      final found = await TsetmcApi.search(query);
 
-      if (results.isEmpty) {
-        message = 'نمادی پیدا نشد. املای نماد را بررسی کن.';
+      if (!mounted) return;
+
+      if (found.isEmpty) {
+        setState(() {
+          status = 'نمادی پیدا نشد.';
+        });
       } else {
-        final s = results.first;
+        final already = watchlist
+            .map((s) => s.instrumentCode)
+            .toSet();
 
-        if (!stocks.any((x) => x.code == s.code)) {
-          stocks.add(s);
-        }
+        final fresh = found
+            .where((s) => !already.contains(s.instrumentCode))
+            .take(10)
+            .toList();
 
-        search.clear();
+        setState(() {
+          watchlist.addAll(fresh);
 
-        await refreshOne(s);
+          status = fresh.isEmpty
+              ? 'این نماد قبلاً اضافه شده است.'
+              : '${fresh.length} نماد اضافه شد.';
+        });
 
-        message =
-            'بررسی قیمت انجام شد؛ به‌روزرسانی خودکار هر ۶۰ ثانیه.';
+        await refreshAll();
       }
     } catch (e) {
-      message = 'خطای اتصال یا پاسخ نامعتبر: $e';
-    }
-
-    if (mounted) {
-      setState(() => loading = false);
-    }
-  }
-
-  Future<void> refreshOne(Stock s) async {
-    try {
-      await TsetmcApi.quote(s);
-    } catch (e) {
-      s.error = '$e';
+      if (mounted) {
+        setState(() {
+          status = 'دریافت اطلاعات ناموفق بود: $e';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          searching = false;
+        });
+      }
     }
   }
 
-  Future<void> refreshAll() async {
-    for (final s in stocks) {
-      await refreshOne(s);
+  Future<void> refreshAll({bool silent = false}) async {
+    if (refreshing || watchlist.isEmpty) return;
+
+    setState(() {
+      refreshing = true;
+
+      if (!silent) {
+        status = 'در حال به‌روزرسانی قیمت‌ها...';
+      }
+    });
+
+    int success = 0;
+
+    for (final stock in watchlist) {
+      try {
+        await TsetmcApi.update(stock);
+        success++;
+      } catch (e) {
+        stock.error = e.toString();
+      }
     }
 
     if (mounted) {
       setState(() {
-        message =
-            'آخرین بررسی: ${TimeOfDay.now().format(context)}';
+        status =
+            'به‌روزرسانی: $success از ${watchlist.length} نماد';
+
+        refreshing = false;
       });
     }
   }
 
-  Widget home() {
+  List<Stock> get filteredStocks {
+    final list = watchlist.where((s) {
+      if (filter == 'مثبت') {
+        return (s.changePercent ?? 0) > 0;
+      }
+
+      if (filter == 'منفی') {
+        return (s.changePercent ?? 0) < 0;
+      }
+
+      if (filter == 'حجم‌دار') {
+        return (s.volume ?? 0) >= minVolume;
+      }
+
+      return true;
+    }).toList();
+
+    list.sort((a, b) {
+      if (sortBy == 'حجم معاملات') {
+        return (b.volume ?? -1).compareTo(a.volume ?? -1);
+      }
+
+      if (sortBy == 'ارزش معاملات') {
+        return (b.value ?? -1).compareTo(a.value ?? -1);
+      }
+
+      return (b.changePercent ?? -999)
+          .compareTo(a.changePercent ?? -999);
+    });
+
+    return list;
+  }
+
+  String fmt(double? value) {
+    if (value == null) return '—';
+    return value.toStringAsFixed(0);
+  }
+
+  Widget homeView() {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         const Text(
-          'بورس‌یار هوشمند',
+          'دیده‌بان و فیلتر آموزشی',
           style: TextStyle(
-            fontSize: 23,
+            fontSize: 22,
             fontWeight: FontWeight.bold,
           ),
         ),
 
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
 
-        const Text('نسخه آموزشی؛ بدون ثبت سفارش واقعی.'),
+        const Text(
+          'نمادها را جست‌وجو کنید و بر اساس اطلاعات دریافتی فیلتر کنید.',
+        ),
 
-        const SizedBox(height: 18),
+        const SizedBox(height: 14),
 
-        TextField(
-          controller: search,
-          textDirection: TextDirection.rtl,
-          decoration: InputDecoration(
-            labelText: 'جست‌وجوی نماد، مثلاً فولاد',
-            border: const OutlineInputBorder(),
-            suffixIcon: IconButton(
-              onPressed: loading ? null : findSymbol,
-              icon: loading
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: searchController,
+                textDirection: TextDirection.rtl,
+                decoration: const InputDecoration(
+                  hintText: 'مثلاً فولاد یا فملی',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.search),
+                ),
+                onSubmitted: (_) => searchStock(),
+              ),
+            ),
+
+            const SizedBox(width: 8),
+
+            FilledButton(
+              onPressed: searching ? null : searchStock,
+              child: searching
                   ? const SizedBox(
-                      width: 20,
-                      height: 20,
+                      width: 18,
+                      height: 18,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
                       ),
                     )
-                  : const Icon(Icons.search),
+                  : const Text('جست‌وجو'),
+            ),
+          ],
+        ),
+
+        const SizedBox(height: 10),
+
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    status,
+                    textDirection: TextDirection.rtl,
+                  ),
+                ),
+
+                IconButton(
+                  onPressed: refreshing
+                      ? null
+                      : () => refreshAll(),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
             ),
           ),
-          onSubmitted: (_) => findSymbol(),
+        ),
+
+        const SizedBox(height: 12),
+
+        const Text(
+          'فیلترها',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
+          ),
         ),
 
         const SizedBox(height: 8),
 
-        Text(
-          message,
-          style: const TextStyle(
-            fontSize: 12,
-            color: Colors.black54,
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              label: const Text('همه'),
+              selected: filter == 'همه',
+              onSelected: (_) {
+                setState(() => filter = 'همه');
+              },
+            ),
+
+            ChoiceChip(
+              label: const Text('مثبت'),
+              selected: filter == 'مثبت',
+              onSelected: (_) {
+                setState(() => filter = 'مثبت');
+              },
+            ),
+
+            ChoiceChip(
+              label: const Text('منفی'),
+              selected: filter == 'منفی',
+              onSelected: (_) {
+                setState(() => filter = 'منفی');
+              },
+            ),
+
+            ChoiceChip(
+              label: const Text('حجم‌دار'),
+              selected: filter == 'حجم‌دار',
+              onSelected: (_) {
+                setState(() => filter = 'حجم‌دار');
+              },
+            ),
+          ],
+        ),
+
+        const SizedBox(height: 8),
+
+        DropdownButtonFormField<String>(
+          value: sortBy,
+          decoration: const InputDecoration(
+            labelText: 'مرتب‌سازی بر اساس',
+            border: OutlineInputBorder(),
+          ),
+          items: const [
+            DropdownMenuItem(
+              value: 'تغییر قیمت',
+              child: Text('بیشترین تغییر قیمت'),
+            ),
+            DropdownMenuItem(
+              value: 'حجم معاملات',
+              child: Text('بیشترین حجم معاملات'),
+            ),
+            DropdownMenuItem(
+              value: 'ارزش معاملات',
+              child: Text('بیشترین ارزش معاملات'),
+            ),
+          ],
+          onChanged: (v) {
+            setState(() {
+              sortBy = v ?? 'تغییر قیمت';
+            });
+          },
+        ),
+
+        if (filter == 'حجم‌دار') ...[
+          const SizedBox(height: 8),
+
+          Text(
+            'حداقل حجم: ${minVolume.toStringAsFixed(0)}',
+          ),
+
+          Slider(
+            value: minVolume.clamp(0, 10000000).toDouble(),
+            min: 0,
+            max: 10000000,
+            divisions: 100,
+            onChanged: (v) {
+              setState(() {
+                minVolume = v;
+              });
+            },
+          ),
+        ],
+
+        const SizedBox(height: 12),
+
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'نتایج دیده‌بان',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+
+            Text('${filteredStocks.length} نماد'),
+          ],
+        ),
+
+        const SizedBox(height: 6),
+
+        if (filteredStocks.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(18),
+              child: Text(
+                'هنوز نمادی در فهرست نیست؛ ابتدا جست‌وجو کنید.',
+              ),
+            ),
+          ),
+
+        ...filteredStocks.map(
+          (s) => Card(
+            child: ListTile(
+              title: Text(
+                s.symbol,
+                textDirection: TextDirection.rtl,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+
+              subtitle: Text(
+                s.error ??
+                    'آخرین: ${fmt(s.lastPrice)} | پایانی: ${fmt(s.closingPrice)}\n'
+                    'حجم: ${fmt(s.volume)} | ارزش: ${fmt(s.value)}',
+                textDirection: TextDirection.rtl,
+              ),
+
+              trailing: SizedBox(
+                width: 82,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      s.changePercent == null
+                          ? '—'
+                          : '${s.changePercent!.toStringAsFixed(2)}٪',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: (s.changePercent ?? 0) >= 0
+                            ? Colors.green
+                            : Colors.red,
+                      ),
+                    ),
+
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () {
+                        setState(() {
+                          watchlist.remove(s);
+                        });
+                      },
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        size: 19,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
 
         const SizedBox(height: 16),
 
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text(
-              'نمادهای پیگیری',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 18,
-              ),
-            ),
-            TextButton.icon(
-              onPressed: refreshAll,
-              icon: const Icon(Icons.refresh),
-              label: const Text('تازه‌سازی'),
-            ),
-          ],
-        ),
-
-        if (stocks.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(20),
-            child: Center(
-              child: Text('هنوز نمادی اضافه نشده است.'),
-            ),
-          ),
-
-        ...stocks.map(
-          (s) => Card(
-            child: ListTile(
-              title: Text(s.symbol),
-              subtitle: Text(
-                s.error ??
-                    (s.updated == null
-                        ? 'قیمت دریافت نشده'
-                        : 'به‌روزرسانی: ${TimeOfDay.fromDateTime(s.updated!).format(context)}'),
-              ),
-              trailing: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    price(s.last),
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  Text(
-                    'پایانی: ${price(s.close)}',
-                    style: const TextStyle(fontSize: 11),
-                  ),
-                ],
-              ),
-              onLongPress: () {
-                setState(() => stocks.remove(s));
-              },
-            ),
-          ),
-        ),
-
         const Text(
-          'برای حذف نماد، ردیف آن را چند لحظه نگه دار.',
+          'محدودیت نسخه: فیلترها روی نمادهای اضافه‌شده به دیده‌بان اجرا می‌شوند. اسکن خودکار کل بازار و محاسبه قدرت خریدار و فروشنده هنوز فعال نیست.',
+          textDirection: TextDirection.rtl,
           style: TextStyle(
-            fontSize: 11,
-            color: Colors.black54,
+            fontSize: 12,
+            color: Colors.grey,
           ),
         ),
       ],
     );
   }
 
-  Widget sectionPage(int i) {
-    final texts = {
-      1: 'بخش غربالگری آموزشی. فیلترهای بازار در نسخه‌های بعدی تکمیل می‌شوند.',
-      2: 'بخش تحلیل تکنیکال. محاسبه معتبر RSI، MACD و میانگین متحرک هنوز در حال توسعه است.',
-      3: 'بخش تابلوخوانی. اطلاعات سفارش‌ها و قدرت خریدار/فروشنده هنوز به منبع زنده متصل نشده‌اند.',
-      4: 'سبد مجازی برای تمرین با پول فرضی طراحی شده است؛ هیچ سفارش واقعی ثبت نمی‌شود.',
-      5: 'هشدارهای بازار پس از تکمیل اتصال داده و قواعد هشدار فعال خواهند شد.',
-      6: 'آزمون استراتژی با داده تاریخی و سرمایه فرضی در نسخه‌های بعدی تکمیل می‌شود.',
-    };
-
-    return ListView(
-      padding: const EdgeInsets.all(18),
-      children: [
-        Text(
-          sections[i],
-          style: const TextStyle(
-            fontSize: 21,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-
-        const SizedBox(height: 16),
-
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Text(
-              texts[i]!,
-              style: const TextStyle(fontSize: 16),
+  Widget infoPage(
+    String title,
+    String description,
+    IconData icon,
+  ) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 56,
+              color: Theme.of(context).colorScheme.primary,
             ),
-          ),
-        ),
 
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(18),
-            child: Text(
-              'وضعیت: نسخه پایه آموزشی. داده‌های منبع عمومی ممکن است موقتاً قطع شوند.',
+            const SizedBox(height: 16),
+
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+              ),
             ),
-          ),
+
+            const SizedBox(height: 10),
+
+            Text(
+              description,
+              textAlign: TextAlign.center,
+              textDirection: TextDirection.rtl,
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final pages = <Widget>[
+      homeView(),
+
+      infoPage(
+        'تحلیل تکنیکال',
+        'محل توسعه نمودار، میانگین متحرک، RSI و MACD.',
+        Icons.show_chart,
+      ),
+
+      infoPage(
+        'تابلوخوانی',
+        'نمایش اطلاعات خریدار و فروشنده در صورت دسترسی به داده معتبر.',
+        Icons.view_list,
+      ),
+
+      infoPage(
+        'سبد مجازی',
+        'ثبت معاملات تمرینی با پول مجازی؛ بدون سفارش واقعی.',
+        Icons.account_balance_wallet,
+      ),
+
+      infoPage(
+        'هشدارهای بازار',
+        'تعریف هشدار آموزشی برای تغییر قیمت و حجم نمادها.',
+        Icons.notifications_active,
+      ),
+
+      infoPage(
+        'آزمون استراتژی',
+        'ارزیابی آموزشی قواعد فیلتر روی داده‌های در دسترس.',
+        Icons.science,
+      ),
+    ];
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(sections[selected]),
+          title: const Text('بورس‌یار هوشمند'),
           centerTitle: true,
         ),
 
-        body: selected == 0 ? home() : sectionPage(selected),
+        body: IndexedStack(
+          index: selected,
+          children: pages,
+        ),
 
         bottomNavigationBar: NavigationBar(
           selectedIndex: selected,
-
           onDestinationSelected: (i) {
-            setState(() => selected = i);
+            setState(() {
+              selected = i;
+            });
           },
 
           destinations: const [
@@ -446,26 +799,27 @@ class _HomePageState extends State<HomePage> {
               selectedIcon: Icon(Icons.home),
               label: 'خانه',
             ),
-            NavigationDestination(
-              icon: Icon(Icons.filter_alt_outlined),
-              label: 'فیلتر',
-            ),
+
             NavigationDestination(
               icon: Icon(Icons.show_chart),
               label: 'تکنیکال',
             ),
+
             NavigationDestination(
-              icon: Icon(Icons.table_chart_outlined),
-              label: 'تابلو',
+              icon: Icon(Icons.view_list),
+              label: 'تابلوخوانی',
             ),
+
             NavigationDestination(
               icon: Icon(Icons.account_balance_wallet_outlined),
               label: 'سبد مجازی',
             ),
+
             NavigationDestination(
               icon: Icon(Icons.notifications_none),
-              label: 'هشدار',
+              label: 'هشدارها',
             ),
+
             NavigationDestination(
               icon: Icon(Icons.science_outlined),
               label: 'آزمون',
