@@ -22,17 +22,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-
       - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
 
       - name: Generate Android project
         run: flutter create . --platforms=android
@@ -44,21 +43,21 @@ jobs:
           sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
 
       - name: Install dependencies
-        run: |
-          for i in 1 2 3; do
-            flutter pub get && break
-            if [ "$i" = 3 ]; then exit 1; fi
-            sleep 30
-          done
+        run: flutter pub get
 
-      - name: Build APK with retry
+      - name: Build ARM64 APK
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Verify APK
         run: |
-          for i in 1 2 3; do
-            flutter build apk --release && exit 0
-            if [ "$i" = 3 ]; then exit 1; fi
-            echo "Build failed. Waiting before retry..."
-            sleep 90
-          done
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          test -s "$APK"
+          file "$APK"
+          unzip -t "$APK"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          "$AAPT" dump badging "$APK" | head -n 8
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
