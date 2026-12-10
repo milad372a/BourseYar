@@ -7,6 +7,13 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
+concurrency:
+  group: bourseyar-android-build
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,11 +27,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
 
       - name: Generate Android project
         run: flutter create . --platforms=android
@@ -32,17 +41,29 @@ jobs:
       - name: Ensure internet permission
         run: |
           MANIFEST=android/app/src/main/AndroidManifest.xml
-          grep -q 'android.permission.INTERNET' "$MANIFEST" || sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
+          grep -q 'android.permission.INTERNET' "$MANIFEST" || \
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
 
       - name: Install dependencies
-        run: flutter pub get
+        run: |
+          for i in 1 2 3; do
+            flutter pub get && break
+            if [ "$i" = 3 ]; then exit 1; fi
+            sleep 30
+          done
 
-      - name: Build APK
-        run: flutter build apk --release
+      - name: Build APK with retry
+        run: |
+          for i in 1 2 3; do
+            flutter build apk --release && exit 0
+            if [ "$i" = 3 ]; then exit 1; fi
+            echo "Build failed. Waiting before retry..."
+            sleep 90
+          done
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: bourseyar-android-apk
           path: build/app/outputs/flutter-apk/app-release.apk
-
+          if-no-files-found: error
