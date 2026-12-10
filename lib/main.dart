@@ -48,24 +48,158 @@ class Stock {
   });
 }
 
+
 class MarketApi {
   static const base = 'https://cdn.tsetmc.com/api';
 
+  static const headers = {
+    'User-Agent':
+        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+    'Accept': 'application/json',
+  };
+
   static double num(dynamic v) =>
       double.tryParse(v?.toString() ?? '') ?? 0;
+
+  static Future<List<Stock>> getMarketWatch() async {
+    final params = <String, String>{
+      'market': '0',
+      'industrialGroup': '',
+      'paperTypes[0]': '1',
+      'paperTypes[1]': '2',
+      'paperTypes[2]': '3',
+      'paperTypes[3]': '4',
+      'paperTypes[4]': '5',
+      'paperTypes[5]': '6',
+      'paperTypes[6]': '7',
+      'paperTypes[7]': '8',
+      'paperTypes[8]': '9',
+      'showTraded': 'false',
+      'withBestLimits': 'false',
+      'hEven': '0',
+      'RefID': '0',
+    };
+
+    final url = Uri.https(
+      'cdn.tsetmc.com',
+      '/api/ClosingPrice/GetMarketWatch',
+      params,
+    );
+
+    final response = await http.get(
+      url,
+      headers: headers,
+    ).timeout(const Duration(seconds: 30));
+
+    if (response.statusCode != 200) {
+      throw Exception('خطای دریافت دیده‌بان کل بازار: ${response.statusCode}');
+    }
+
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+
+    if (decoded is! Map || decoded['marketwatch'] is! List) {
+      throw Exception('ساختار اطلاعات بازار معتبر نیست');
+    }
+
+    final rows = decoded['marketwatch'] as List;
+
+    final result = <Stock>[];
+
+    for (final item in rows) {
+      if (item is! Map) continue;
+
+      final code = (item['insCode'] ?? '').toString();
+      final symbol = (item['lVal18AFC'] ?? '').toString();
+
+      if (code.isEmpty || symbol.isEmpty) continue;
+
+      final stock = Stock(
+        symbol: symbol,
+        name: (item['lVal30'] ?? '').toString(),
+        code: code,
+      );
+
+      stock.last = num(item['pDrCotVal'] ?? item['pl']);
+      stock.closing = num(item['pClosing'] ?? item['pc']);
+      stock.yesterday =
+          num(item['priceYesterday'] ?? item['py']);
+      stock.volume = num(item['qTotTran5J']);
+      stock.value = num(item['qTotCap']);
+      stock.trades = num(item['zTotTran']).toInt();
+
+      if (stock.yesterday > 0) {
+        stock.change =
+            ((stock.closing - stock.yesterday) /
+                    stock.yesterday) *
+                100;
+      }
+
+      result.add(stock);
+    }
+
+    return result;
+  }
 
   static Future<List<Stock>> search(String query) async {
     final url = Uri.parse(
       '$base/Instrument/GetInstrumentSearch/${Uri.encodeComponent(query)}',
     );
 
-    final response = await http.get(url).timeout(
-      const Duration(seconds: 20),
-    );
+    final response = await http.get(
+      url,
+      headers: headers,
+    ).timeout(const Duration(seconds: 20));
 
     if (response.statusCode != 200) {
-      throw Exception('پاسخ نامعتبر از سرور بازار');
+      throw Exception('خطا در جست‌وجوی نماد');
     }
+
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    final rows = decoded['instrumentSearch'] ?? [];
+
+    return (rows as List).map((item) {
+      return Stock(
+        symbol: (item['lVal18AFC'] ?? '').toString(),
+        name: (item['lVal30'] ?? '').toString(),
+        code: (item['insCode'] ?? '').toString(),
+      );
+    }).where((s) => s.code.isNotEmpty).toList();
+  }
+
+  static Future<void> update(Stock stock) async {
+    final url = Uri.parse(
+      '$base/ClosingPrice/GetClosingPriceInfo/${stock.code}',
+    );
+
+    final response = await http.get(
+      url,
+      headers: headers,
+    ).timeout(const Duration(seconds: 20));
+
+    if (response.statusCode != 200) {
+      throw Exception('دریافت قیمت ناموفق بود');
+    }
+
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    final data = decoded['closingPriceInfo'] ?? decoded;
+
+    stock.last = num(data['pDrCotVal']);
+    stock.closing = num(data['pClosing']);
+    stock.yesterday = num(data['priceYesterday']);
+    stock.volume = num(data['qTotTran5J']);
+    stock.value = num(data['qTotCap']);
+    stock.trades = num(data['zTotTran']).toInt();
+
+    if (stock.yesterday > 0) {
+      stock.change =
+          ((stock.closing - stock.yesterday) /
+                  stock.yesterday) *
+              100;
+    }
+
+    stock.error = null;
+  }
+}
 
     final decoded = jsonDecode(utf8.decode(response.bodyBytes));
     dynamic rows = decoded;
