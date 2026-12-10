@@ -198,12 +198,6 @@ class MarketApi {
     }
 
     stock.error = null;
-  }
-}
-
-    
-  }
-}
 
 class VirtualHolding {
   final Stock stock;
