@@ -91,7 +91,7 @@ class MarketApi {
       'paperTypes[7]': '8',
       'paperTypes[8]': '9',
       'showTraded': 'false',
-      'withBestLimits': 'false',
+      'withBestLimits': 'true',
       'hEven': '0',
       'RefID': '0',
     };
@@ -320,12 +320,10 @@ class _MainPageState extends State<MainPage> {
   void initState() {
     super.initState();
 
-    // دریافت اولیه کل بازار
     WidgetsBinding.instance.addPostFrameCallback((_) {
       refreshMarket();
     });
 
-    // به‌روزرسانی دوره‌ای
     timer = Timer.periodic(
       const Duration(seconds: 60),
       (_) => refreshMarket(),
@@ -359,7 +357,6 @@ class _MainPageState extends State<MainPage> {
     );
   }
 
-  // دریافت کل بازار و به‌روزرسانی نمادهای دستی
   Future<void> refreshMarket() async {
     if (loading) return;
 
@@ -371,12 +368,10 @@ class _MainPageState extends State<MainPage> {
     try {
       final freshMarket = await MarketApi.getMarketWatch();
 
-      // نگهداری اطلاعات جدید بازار
       final marketByCode = {
         for (final stock in freshMarket) stock.code: stock,
       };
 
-      // همگام‌سازی نمادهای دستی با اطلاعات تازه
       for (final stock in watchlist) {
         final fresh = marketByCode[stock.code];
 
