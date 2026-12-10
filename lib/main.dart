@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -48,7 +47,6 @@ class Stock {
   });
 }
 
-
 class MarketApi {
   static const base = 'https://cdn.tsetmc.com/api';
 
@@ -92,7 +90,9 @@ class MarketApi {
     ).timeout(const Duration(seconds: 30));
 
     if (response.statusCode != 200) {
-      throw Exception('خطای دریافت دیده‌بان کل بازار: ${response.statusCode}');
+      throw Exception(
+        'خطای دریافت دیده‌بان کل بازار: ${response.statusCode}',
+      );
     }
 
     final decoded = jsonDecode(utf8.decode(response.bodyBytes));
@@ -102,7 +102,6 @@ class MarketApi {
     }
 
     final rows = decoded['marketwatch'] as List;
-
     final result = <Stock>[];
 
     for (final item in rows) {
@@ -155,9 +154,15 @@ class MarketApi {
     }
 
     final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-    final rows = decoded['instrumentSearch'] ?? [];
 
-    return (rows as List).map((item) {
+    if (decoded is! Map ||
+        decoded['instrumentSearch'] is! List) {
+      throw Exception('ساختار پاسخ جست‌وجو معتبر نیست');
+    }
+
+    final rows = decoded['instrumentSearch'] as List;
+
+    return rows.map((item) {
       return Stock(
         symbol: (item['lVal18AFC'] ?? '').toString(),
         name: (item['lVal30'] ?? '').toString(),
@@ -181,7 +186,16 @@ class MarketApi {
     }
 
     final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+
+    if (decoded is! Map) {
+      throw Exception('ساختار اطلاعات قیمت معتبر نیست');
+    }
+
     final data = decoded['closingPriceInfo'] ?? decoded;
+
+    if (data is! Map) {
+      throw Exception('اطلاعات قیمت نماد پیدا نشد');
+    }
 
     stock.last = num(data['pDrCotVal']);
     stock.closing = num(data['pClosing']);
@@ -198,6 +212,8 @@ class MarketApi {
     }
 
     stock.error = null;
+  }
+}
 
 class VirtualHolding {
   final Stock stock;
@@ -441,7 +457,9 @@ class _MainPageState extends State<MainPage> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(isBuy ? 'خرید مجازی ${stock.symbol}' : 'فروش مجازی ${stock.symbol}'),
+        title: Text(
+          isBuy ? 'خرید مجازی ${stock.symbol}' : 'فروش مجازی ${stock.symbol}',
+        ),
         content: TextField(
           controller: controller,
           keyboardType: TextInputType.number,
@@ -492,7 +510,11 @@ class _MainPageState extends State<MainPage> {
               ),
               SwitchListTile(
                 value: above,
-                title: Text(above ? 'هشدار در رسیدن به بالاتر' : 'هشدار در رسیدن به پایین‌تر'),
+                title: Text(
+                  above
+                      ? 'هشدار در رسیدن به بالاتر'
+                      : 'هشدار در رسیدن به پایین‌تر',
+                ),
                 onChanged: (v) => setDialogState(() => above = v),
               ),
             ],
