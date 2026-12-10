@@ -201,59 +201,7 @@ class MarketApi {
   }
 }
 
-    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-    dynamic rows = decoded;
-
-    if (decoded is Map) {
-      rows = decoded['instrumentSearch'] ??
-          decoded['instrument'] ??
-          decoded['data'] ??
-          [];
-    }
-
-    if (rows is! List) return [];
-
-    return rows.map((item) {
-      return Stock(
-        symbol: (item['lVal18AFC'] ??
-                item['symbol'] ??
-                item['instrumentName'] ??
-                '')
-            .toString(),
-        name: (item['lVal30'] ?? item['name'] ?? '').toString(),
-        code: (item['insCode'] ?? item['instrumentCode'] ?? '').toString(),
-      );
-    }).where((s) => s.code.isNotEmpty).toList();
-  }
-
-  static Future<void> update(Stock stock) async {
-    final url = Uri.parse(
-      '$base/ClosingPrice/GetClosingPriceInfo/${stock.code}',
-    );
-
-    final response = await http.get(url).timeout(
-      const Duration(seconds: 20),
-    );
-
-    if (response.statusCode != 200) {
-      throw Exception('دریافت قیمت ناموفق بود');
-    }
-
-    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-    final data = decoded['closingPriceInfo'] ?? decoded;
-
-    stock.last = num(data['pDrCotVal']);
-    stock.closing = num(data['pClosing']);
-    stock.yesterday = num(data['priceYesterday']);
-    stock.volume = num(data['qTotTran5J']);
-    stock.value = num(data['qTotCap']);
-    stock.trades = num(data['zTotTran']).toInt();
-
-    if (stock.yesterday > 0) {
-      stock.change =
-          ((stock.closing - stock.yesterday) / stock.yesterday) * 100;
-    }
-    stock.error = null;
+    
   }
 }
 
