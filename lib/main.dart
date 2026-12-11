@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() => runApp(const BourseYarApp());
 
@@ -25,6 +28,10 @@ class BourseYarApp extends StatelessWidget {
   }
 }
 
+// ============================================================
+// مدل نماد
+// ============================================================
+
 class Stock {
   final String symbol;
   final String name;
@@ -37,32 +44,61 @@ class Stock {
   double volume = 0;
   double value = 0;
   int trades = 0;
-  String? error;
 
-  // اطلاعات حقیقی و حقوقی
   double realBuyVolume = 0;
   double realSellVolume = 0;
   int realBuyCount = 0;
   int realSellCount = 0;
 
-  // قدرت خریدار حقیقی
   double buyerPower = 0;
-
-  // خالص ورود و خروج پول حقیقی
   double netRealMoney = 0;
 
-  // وضعیت اعتبار اطلاعات حقیقی
   bool clientDataAvailable = false;
-
-  // مشخص می‌کند ارزش پول دقیق است یا تخمینی
   bool netRealMoneyEstimated = true;
+
+  String? error;
 
   Stock({
     required this.symbol,
     required this.name,
     required this.code,
   });
+
+  Map<String, dynamic> toJson() => {
+        'symbol': symbol,
+        'name': name,
+        'code': code,
+        'last': last,
+        'closing': closing,
+        'yesterday': yesterday,
+        'change': change,
+        'volume': volume,
+        'value': value,
+        'trades': trades,
+      };
+
+  factory Stock.fromJson(Map<String, dynamic> j) {
+    final s = Stock(
+      symbol: '${j['symbol'] ?? ''}',
+      name: '${j['name'] ?? ''}',
+      code: '${j['code'] ?? ''}',
+    );
+
+    s.last = (j['last'] as num?)?.toDouble() ?? 0;
+    s.closing = (j['closing'] as num?)?.toDouble() ?? 0;
+    s.yesterday = (j['yesterday'] as num?)?.toDouble() ?? 0;
+    s.change = (j['change'] as num?)?.toDouble() ?? 0;
+    s.volume = (j['volume'] as num?)?.toDouble() ?? 0;
+    s.value = (j['value'] as num?)?.toDouble() ?? 0;
+    s.trades = (j['trades'] as num?)?.toInt() ?? 0;
+
+    return s;
+  }
 }
+
+// ============================================================
+// API بازار
+// ============================================================
 
 class MarketApi {
   static const base = 'https://cdn.tsetmc.com/api';
@@ -76,7 +112,6 @@ class MarketApi {
 
   static double num(dynamic value) {
     if (value == null) return 0;
-
     return double.tryParse(
           value.toString().replaceAll(',', '').trim(),
         ) ??
@@ -90,13 +125,10 @@ class MarketApi {
     return null;
   }
 
-  static void calculateChange(Stock stock) {
-    if (stock.yesterday > 0) {
-      stock.change =
-          ((stock.closing - stock.yesterday) / stock.yesterday) * 100;
-    } else {
-      stock.change = 0;
-    }
+  static void calculateChange(Stock s) {
+    s.change = s.yesterday > 0
+        ? ((s.closing - s.yesterday) / s.yesterday) * 100
+        : 0;
   }
 
   static Stock? parseNewMarketRow(dynamic item) {
@@ -114,50 +146,24 @@ class MarketApi {
 
     if (code.isEmpty || symbol.isEmpty) return null;
 
-    final stock = Stock(
+    final s = Stock(
       symbol: symbol,
-      name: (pick(
-        item,
-        ['lVal30', 'name', 'Name'],
-      ) ?? '').toString(),
+      name: (pick(item, ['lVal30', 'name', 'Name']) ?? '')
+          .toString(),
       code: code,
     );
 
-    stock.last = num(pick(
-      item,
-      ['pDrCotVal', 'pl', 'lastPrice'],
-    ));
+    s.last = num(pick(item, ['pDrCotVal', 'pl', 'lastPrice']));
+    s.closing = num(pick(item, ['pClosing', 'pc', 'closingPrice']));
+    s.yesterday = num(pick(item, ['priceYesterday', 'py']));
+    s.volume = num(pick(item, ['qTotTran5J', 'volume']));
+    s.value = num(pick(item, ['qTotCap', 'value']));
+    s.trades = num(pick(item, ['zTotTran', 'trades'])).toInt();
 
-    stock.closing = num(pick(
-      item,
-      ['pClosing', 'pc', 'closingPrice'],
-    ));
-
-    stock.yesterday = num(pick(
-      item,
-      ['priceYesterday', 'py', 'yesterdayPrice'],
-    ));
-
-    stock.volume = num(pick(
-      item,
-      ['qTotTran5J', 'volume'],
-    ));
-
-    stock.value = num(pick(
-      item,
-      ['qTotCap', 'value'],
-    ));
-
-    stock.trades = num(pick(
-      item,
-      ['zTotTran', 'trades'],
-    )).toInt();
-
-    calculateChange(stock);
-    return stock;
+    calculateChange(s);
+    return s;
   }
 
-  // دریافت بازار از API جدید
   static Future<List<Stock>> getNewMarketWatch() async {
     final params = <String, String>{
       'market': '0',
@@ -189,12 +195,10 @@ class MarketApi {
     ).timeout(const Duration(seconds: 35));
 
     if (response.statusCode != 200) {
-      throw Exception('API جدید: خطای ${response.statusCode}');
+      throw Exception('خطای API جدید: ${response.statusCode}');
     }
 
-    final decoded = jsonDecode(
-      utf8.decode(response.bodyBytes),
-    );
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
 
     dynamic rows;
 
@@ -208,38 +212,30 @@ class MarketApi {
     }
 
     if (rows is! List) {
-      throw Exception('ساختار پاسخ API جدید معتبر نیست');
+      throw Exception('ساختار پاسخ بازار معتبر نیست');
     }
 
     final result = <Stock>[];
     final seen = <String>{};
 
     for (final item in rows) {
-      final stock = parseNewMarketRow(item);
-
-      if (stock == null || !seen.add(stock.code)) {
-        continue;
-      }
-
-      result.add(stock);
+      final s = parseNewMarketRow(item);
+      if (s == null || !seen.add(s.code)) continue;
+      result.add(s);
     }
 
     if (result.isEmpty) {
-      throw Exception('API جدید نمادی برنگرداند');
+      throw Exception('نمادی از API جدید دریافت نشد');
     }
 
     return result;
   }
 
-  // دریافت بازار از API قدیمی
   static Future<List<Stock>> getLegacyMarketWatch() async {
     final url = Uri.https(
       'old.tsetmc.com',
       '/tsev2/data/MarketWatchInit.aspx',
-      {
-        'h': '0',
-        'r': '0',
-      },
+      {'h': '0', 'r': '0'},
     );
 
     final response = await http.get(
@@ -248,9 +244,7 @@ class MarketApi {
     ).timeout(const Duration(seconds: 50));
 
     if (response.statusCode != 200) {
-      throw Exception(
-        'منبع جایگزین: خطای ${response.statusCode}',
-      );
+      throw Exception('خطای منبع جایگزین: ${response.statusCode}');
     }
 
     var raw = utf8.decode(
@@ -261,37 +255,27 @@ class MarketApi {
     final firstAt = raw.indexOf('@');
     final percent = raw.indexOf('%');
 
-    if (percent >= 0 &&
-        firstAt >= 0 &&
-        percent < firstAt) {
+    if (percent >= 0 && firstAt >= 0 && percent < firstAt) {
       raw = raw.substring(percent + 1);
     }
 
     final parts = raw.split('@');
 
     if (parts.length < 5) {
-      throw Exception('ساختار پاسخ منبع جایگزین معتبر نیست');
-    }
-
-    final priceRows = parts[2];
-
-    if (priceRows.trim().isEmpty) {
-      throw Exception('منبع جایگزین ردیف قیمت ندارد');
+      throw Exception('ساختار منبع جایگزین معتبر نیست');
     }
 
     final result = <Stock>[];
     final seen = <String>{};
 
-    for (final row in priceRows.split(';')) {
+    for (final row in parts[2].split(';')) {
       if (row.trim().isEmpty) continue;
 
-      final fields = row.split(',');
+      final f = row.split(',');
+      if (f.length < 14) continue;
 
-      if (fields.length < 14) continue;
-
-      final code = fields[0].trim();
-      final symbol = fields[2].trim();
-      final name = fields[3].trim();
+      final code = f[0].trim();
+      final symbol = f[2].trim();
 
       if (code.isEmpty ||
           symbol.isEmpty ||
@@ -300,55 +284,50 @@ class MarketApi {
         continue;
       }
 
-      final stock = Stock(
+      final s = Stock(
         symbol: symbol,
-        name: name,
+        name: f[3].trim(),
         code: code,
       );
 
-      stock.closing = num(fields[6]);
-      stock.last = num(fields[7]);
-      stock.trades = num(fields[8]).toInt();
-      stock.volume = num(fields[9]);
-      stock.value = num(fields[10]);
-      stock.yesterday = num(fields[13]);
+      s.closing = num(f[6]);
+      s.last = num(f[7]);
+      s.trades = num(f[8]).toInt();
+      s.volume = num(f[9]);
+      s.value = num(f[10]);
+      s.yesterday = num(f[13]);
 
-      calculateChange(stock);
-      result.add(stock);
+      calculateChange(s);
+      result.add(s);
     }
 
     if (result.isEmpty) {
-      throw Exception('منبع جایگزین نماد قابل شناسایی ندارد');
+      throw Exception('نمادی از منبع جایگزین شناسایی نشد');
     }
 
     return result;
   }
 
-  // دریافت کل بازار
   static Future<List<Stock>> getMarketWatch() async {
     try {
       return await getNewMarketWatch();
-    } catch (newError) {
+    } catch (e1) {
       try {
         return await getLegacyMarketWatch();
-      } catch (legacyError) {
+      } catch (e2) {
         throw Exception(
-          'دریافت بازار از هر دو منبع ناموفق بود.\n'
-          'منبع جدید: $newError\n'
-          'منبع جایگزین: $legacyError',
+          'دریافت بازار ناموفق بود.\n'
+          'منبع جدید: $e1\n'
+          'منبع جایگزین: $e2',
         );
       }
     }
   }
 
-  // دریافت یک‌جای اطلاعات حقیقی و حقوقی کل بازار
-  // به جای ارسال درخواست جداگانه برای هر نماد
   static Future<int> updateClientTypeAll(
     List<Stock> stocks,
   ) async {
-    final url = Uri.parse(
-      '$base/ClientType/GetClientTypeAll',
-    );
+    final url = Uri.parse('$base/ClientType/GetClientTypeAll');
 
     final response = await http.get(
       url,
@@ -356,14 +335,10 @@ class MarketApi {
     ).timeout(const Duration(seconds: 40));
 
     if (response.statusCode != 200) {
-      throw Exception(
-        'خطای دریافت اطلاعات حقیقی و حقوقی: ${response.statusCode}',
-      );
+      throw Exception('خطای اطلاعات حقیقی و حقوقی');
     }
 
-    final decoded = jsonDecode(
-      utf8.decode(response.bodyBytes),
-    );
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
 
     dynamic rows;
 
@@ -376,13 +351,11 @@ class MarketApi {
     }
 
     if (rows is! List) {
-      throw Exception(
-        'ساختار اطلاعات حقیقی و حقوقی معتبر نیست',
-      );
+      throw Exception('ساختار اطلاعات حقیقی معتبر نیست');
     }
 
-    final byCode = <String, Stock>{
-      for (final stock in stocks) stock.code: stock,
+    final byCode = {
+      for (final s in stocks) s.code: s,
     };
 
     int updated = 0;
@@ -395,9 +368,8 @@ class MarketApi {
         ['insCode', 'ins_code', 'InsCode'],
       ) ?? '').toString();
 
-      final stock = byCode[code];
-
-      if (stock == null) continue;
+      final s = byCode[code];
+      if (s == null) continue;
 
       final buyVolume = num(pick(
         item,
@@ -419,26 +391,13 @@ class MarketApi {
         ['sell_CountI', 'sell_I_Count', 'sellCountI'],
       )).toInt();
 
-      final buyValueRaw = pick(
-        item,
-        ['buy_I_Value', 'buyIValue'],
-      );
+      final buyRaw = pick(item, ['buy_I_Value', 'buyIValue']);
+      final sellRaw = pick(item, ['sell_I_Value', 'sellIValue']);
 
-      final sellValueRaw = pick(
-        item,
-        ['sell_I_Value', 'sellIValue'],
-      );
-
-      final hasExactValues =
-          buyValueRaw != null && sellValueRaw != null;
-
-      final buyValue = num(buyValueRaw);
-      final sellValue = num(sellValueRaw);
-
-      stock.realBuyVolume = buyVolume;
-      stock.realSellVolume = sellVolume;
-      stock.realBuyCount = buyCount;
-      stock.realSellCount = sellCount;
+      s.realBuyVolume = buyVolume;
+      s.realSellVolume = sellVolume;
+      s.realBuyCount = buyCount;
+      s.realSellCount = sellCount;
 
       if (buyCount > 0 &&
           sellCount > 0 &&
@@ -447,30 +406,22 @@ class MarketApi {
         final averageBuy = buyVolume / buyCount;
         final averageSell = sellVolume / sellCount;
 
-        if (averageSell > 0) {
-          stock.buyerPower = averageBuy / averageSell;
-        } else {
-          stock.buyerPower = 0;
-        }
+        s.buyerPower =
+            averageSell > 0 ? averageBuy / averageSell : 0;
       } else {
-        stock.buyerPower = 0;
+        s.buyerPower = 0;
       }
 
-      if (hasExactValues) {
-        stock.netRealMoney = buyValue - sellValue;
-        stock.netRealMoneyEstimated = false;
+      if (buyRaw != null && sellRaw != null) {
+        s.netRealMoney = num(buyRaw) - num(sellRaw);
+        s.netRealMoneyEstimated = false;
       } else {
-        final price = stock.closing > 0
-            ? stock.closing
-            : stock.last;
-
-        stock.netRealMoney =
-            (buyVolume - sellVolume) * price;
-
-        stock.netRealMoneyEstimated = true;
+        final price = s.closing > 0 ? s.closing : s.last;
+        s.netRealMoney = (buyVolume - sellVolume) * price;
+        s.netRealMoneyEstimated = true;
       }
 
-      stock.clientDataAvailable = true;
+      s.clientDataAvailable = true;
       updated++;
     }
 
@@ -491,29 +442,27 @@ class MarketApi {
       throw Exception('خطا در جست‌وجوی نماد');
     }
 
-    final decoded = jsonDecode(
-      utf8.decode(response.bodyBytes),
-    );
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
 
     if (decoded is! Map ||
         decoded['instrumentSearch'] is! List) {
-      throw Exception('ساختار پاسخ جست‌وجو معتبر نیست');
+      throw Exception('پاسخ جست‌وجو معتبر نیست');
     }
 
-    final rows = decoded['instrumentSearch'] as List;
-
-    return rows.whereType<Map>().map((item) {
-      return Stock(
-        symbol: (item['lVal18AFC'] ?? '').toString(),
-        name: (item['lVal30'] ?? '').toString(),
-        code: (item['insCode'] ?? '').toString(),
-      );
-    }).where((s) => s.code.isNotEmpty).toList();
+    return (decoded['instrumentSearch'] as List)
+        .whereType<Map>()
+        .map((item) => Stock(
+              symbol: '${item['lVal18AFC'] ?? ''}',
+              name: '${item['lVal30'] ?? ''}',
+              code: '${item['insCode'] ?? ''}',
+            ))
+        .where((s) => s.code.isNotEmpty)
+        .toList();
   }
 
-  static Future<void> update(Stock stock) async {
+  static Future<void> update(Stock s) async {
     final url = Uri.parse(
-      '$base/ClosingPrice/GetClosingPriceInfo/${stock.code}',
+      '$base/ClosingPrice/GetClosingPriceInfo/${s.code}',
     );
 
     final response = await http.get(
@@ -525,31 +474,117 @@ class MarketApi {
       throw Exception('دریافت قیمت ناموفق بود');
     }
 
-    final decoded = jsonDecode(
-      utf8.decode(response.bodyBytes),
-    );
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
 
     if (decoded is! Map) {
-      throw Exception('ساختار اطلاعات قیمت معتبر نیست');
+      throw Exception('پاسخ قیمت معتبر نیست');
     }
 
     final data = decoded['closingPriceInfo'] ?? decoded;
 
     if (data is! Map) {
-      throw Exception('اطلاعات قیمت نماد پیدا نشد');
+      throw Exception('اطلاعات قیمت پیدا نشد');
     }
 
-    stock.last = num(data['pDrCotVal']);
-    stock.closing = num(data['pClosing']);
-    stock.yesterday = num(data['priceYesterday']);
-    stock.volume = num(data['qTotTran5J']);
-    stock.value = num(data['qTotCap']);
-    stock.trades = num(data['zTotTran']).toInt();
+    s.last = num(data['pDrCotVal']);
+    s.closing = num(data['pClosing']);
+    s.yesterday = num(data['priceYesterday']);
+    s.volume = num(data['qTotTran5J']);
+    s.value = num(data['qTotCap']);
+    s.trades = num(data['zTotTran']).toInt();
 
-    calculateChange(stock);
-    stock.error = null;
+    calculateChange(s);
+    s.error = null;
   }
 }
+
+// ============================================================
+// تاریخچه و اندیکاتورها
+// ============================================================
+
+class PricePoint {
+  final int time;
+  final double price;
+
+  PricePoint(this.time, this.price);
+
+  Map<String, dynamic> toJson() => {
+        'time': time,
+        'price': price,
+      };
+
+  factory PricePoint.fromJson(Map<String, dynamic> j) {
+    return PricePoint(
+      (j['time'] as num).toInt(),
+      (j['price'] as num).toDouble(),
+    );
+  }
+}
+
+class Indicators {
+  static double? average(List<double> values, int period) {
+    if (values.length < period) return null;
+
+    final part = values.sublist(values.length - period);
+    return part.reduce((a, b) => a + b) / period;
+  }
+
+  static double? rsi(List<double> values, {int period = 14}) {
+    if (values.length <= period) return null;
+
+    double gains = 0;
+    double losses = 0;
+
+    for (int i = values.length - period; i < values.length; i++) {
+      final diff = values[i] - values[i - 1];
+
+      if (diff > 0) {
+        gains += diff;
+      } else {
+        losses += diff.abs();
+      }
+    }
+
+    final avgGain = gains / period;
+    final avgLoss = losses / period;
+
+    if (avgLoss == 0) return 100;
+
+    final rs = avgGain / avgLoss;
+    return 100 - (100 / (1 + rs));
+  }
+
+  static List<double> emaSeries(
+    List<double> values,
+    int period,
+  ) {
+    if (values.isEmpty) return [];
+
+    final multiplier = 2 / (period + 1);
+    double ema = values.first;
+    final result = <double>[ema];
+
+    for (int i = 1; i < values.length; i++) {
+      ema = (values[i] - ema) * multiplier + ema;
+      result.add(ema);
+    }
+
+    return result;
+  }
+
+  static double? macd(List<double> values) {
+    if (values.length < 26) return null;
+
+    final ema12 = emaSeries(values, 12);
+    final ema26 = emaSeries(values, 26);
+
+    return ema12.last - ema26.last;
+  }
+}
+
+// ============================================================
+// مدل سبد مجازی، هشدار و معامله
+// ============================================================
 
 class VirtualHolding {
   final Stock stock;
@@ -567,14 +602,57 @@ class PriceAlert {
   final Stock stock;
   final double target;
   final bool above;
-  bool triggered = false;
+  bool triggered;
 
   PriceAlert({
     required this.stock,
     required this.target,
     required this.above,
+    this.triggered = false,
   });
 }
+
+class TradeRecord {
+  final String symbol;
+  final String side;
+  final int quantity;
+  final double price;
+  final int time;
+  final double profit;
+
+  TradeRecord({
+    required this.symbol,
+    required this.side,
+    required this.quantity,
+    required this.price,
+    required this.time,
+    this.profit = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'symbol': symbol,
+        'side': side,
+        'quantity': quantity,
+        'price': price,
+        'time': time,
+        'profit': profit,
+      };
+
+  factory TradeRecord.fromJson(Map<String, dynamic> j) {
+    return TradeRecord(
+      symbol: '${j['symbol']}',
+      side: '${j['side']}',
+      quantity: (j['quantity'] as num).toInt(),
+      price: (j['price'] as num).toDouble(),
+      time: (j['time'] as num).toInt(),
+      profit: (j['profit'] as num?)?.toDouble() ?? 0,
+    );
+  }
+}
+
+// ============================================================
+// صفحه اصلی
+// ============================================================
 
 class MainPage extends StatefulWidget {
   const MainPage({super.key});
@@ -587,26 +665,22 @@ class _MainPageState extends State<MainPage> {
   final searchController = TextEditingController();
   final marketSearchController = TextEditingController();
 
-  // کنترل‌های فیلترنویسی
-  final minChangeController =
-      TextEditingController(text: '-100');
+  final minChangeController = TextEditingController(text: '-100');
+  final minVolumeController = TextEditingController(text: '0');
+  final minValueController = TextEditingController(text: '0');
+  final minBuyerPowerController = TextEditingController(text: '1.5');
 
-  final minVolumeController =
-      TextEditingController(text: '0');
+  final watchlist = <Stock>[];
+  final holdings = <VirtualHolding>[];
+  final alerts = <PriceAlert>[];
+  final trades = <TradeRecord>[];
 
-  final minValueController =
-      TextEditingController(text: '0');
-
-  final minBuyerPowerController =
-      TextEditingController(text: '1.5');
-
-  final List<Stock> watchlist = [];
   List<Stock> marketStocks = [];
 
-  final List<VirtualHolding> holdings = [];
-  final List<PriceAlert> alerts = [];
+  // تاریخچه قیمت هر نماد
+  final Map<String, List<PricePoint>> history = {};
 
-  final List<String> pages = [
+  final pages = const [
     'دیده‌بان بازار',
     'فیلتر و غربالگری',
     'تحلیل تکنیکال',
@@ -622,7 +696,7 @@ class _MainPageState extends State<MainPage> {
     'تنظیمات و مدیریت داده‌ها',
   ];
 
-  final List<IconData> icons = const [
+  final icons = const [
     Icons.visibility,
     Icons.filter_alt,
     Icons.show_chart,
@@ -644,11 +718,20 @@ class _MainPageState extends State<MainPage> {
 
   bool loading = false;
   bool firstLoad = true;
+  bool restoring = true;
 
   bool onlyPositiveMoney = false;
   bool onlyPositiveChange = false;
   bool requireClientData = false;
   bool useBuyerPowerFilter = false;
+
+  // تنظیمات ربات مجازی
+  bool robotEnabled = false;
+  double robotMinPower = 1.5;
+  double robotStopLoss = 5;
+  double robotTakeProfit = 10;
+  int robotQuantity = 10;
+  final Set<String> robotPositions = {};
 
   String filterSort = 'buyerPower';
 
@@ -658,13 +741,23 @@ class _MainPageState extends State<MainPage> {
   DateTime? lastUpdate;
   Timer? timer;
 
+  static const double startingCash = 100000000;
+  static const String storageKey = 'bourseyar_state_v3';
+
   @override
   void initState() {
     super.initState();
+    _startApp();
+  }
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      refreshMarket();
-    });
+  Future<void> _startApp() async {
+    await restoreState();
+
+    if (!mounted) return;
+
+    setState(() => restoring = false);
+
+    await refreshMarket();
 
     timer = Timer.periodic(
       const Duration(seconds: 60),
@@ -713,7 +806,205 @@ class _MainPageState extends State<MainPage> {
     );
   }
 
-  // انتقال اطلاعات جدید حقیقی و حقوقی به دیده‌بان شخصی
+  Stock? findStock(String code) {
+    for (final s in marketStocks) {
+      if (s.code == code) return s;
+    }
+
+    for (final s in watchlist) {
+      if (s.code == code) return s;
+    }
+
+    for (final h in holdings) {
+      if (h.stock.code == code) return h.stock;
+    }
+
+    return null;
+  }
+
+  // ==========================================================
+  // ذخیره و بازیابی اطلاعات گوشی
+  // ==========================================================
+
+  Future<void> saveState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+
+      final data = {
+        'cash': virtualCash,
+        'watchlist': watchlist.map((s) => s.toJson()).toList(),
+        'holdings': holdings
+            .map((h) => {
+                  'stock': h.stock.toJson(),
+                  'quantity': h.quantity,
+                  'averagePrice': h.averagePrice,
+                })
+            .toList(),
+        'alerts': alerts
+            .map((a) => {
+                  'stock': a.stock.toJson(),
+                  'target': a.target,
+                  'above': a.above,
+                  'triggered': a.triggered,
+                })
+            .toList(),
+        'trades': trades.map((t) => t.toJson()).toList(),
+        'history': history.map(
+          (key, value) => MapEntry(
+            key,
+            value.map((p) => p.toJson()).toList(),
+          ),
+        ),
+        'robotEnabled': robotEnabled,
+        'robotMinPower': robotMinPower,
+        'robotStopLoss': robotStopLoss,
+        'robotTakeProfit': robotTakeProfit,
+        'robotQuantity': robotQuantity,
+        'robotPositions': robotPositions.toList(),
+      };
+
+      await prefs.setString(storageKey, jsonEncode(data));
+    } catch (_) {
+      // خطای ذخیره‌سازی نباید برنامه را متوقف کند.
+    }
+  }
+
+  Future<void> restoreState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(storageKey);
+
+      if (raw == null) return;
+
+      final data = jsonDecode(raw);
+
+      if (data is! Map) return;
+
+      virtualCash =
+          (data['cash'] as num?)?.toDouble() ?? startingCash;
+
+      for (final item in (data['watchlist'] as List? ?? [])) {
+        if (item is Map) {
+          watchlist.add(Stock.fromJson(
+            Map<String, dynamic>.from(item),
+          ));
+        }
+      }
+
+      for (final item in (data['holdings'] as List? ?? [])) {
+        if (item is! Map || item['stock'] is! Map) continue;
+
+        final stock = Stock.fromJson(
+          Map<String, dynamic>.from(item['stock']),
+        );
+
+        holdings.add(VirtualHolding(
+          stock: stock,
+          quantity: (item['quantity'] as num).toInt(),
+          averagePrice:
+              (item['averagePrice'] as num).toDouble(),
+        ));
+      }
+
+      for (final item in (data['alerts'] as List? ?? [])) {
+        if (item is! Map || item['stock'] is! Map) continue;
+
+        alerts.add(PriceAlert(
+          stock: Stock.fromJson(
+            Map<String, dynamic>.from(item['stock']),
+          ),
+          target: (item['target'] as num).toDouble(),
+          above: item['above'] == true,
+          triggered: item['triggered'] == true,
+        ));
+      }
+
+      for (final item in (data['trades'] as List? ?? [])) {
+        if (item is Map) {
+          trades.add(TradeRecord.fromJson(
+            Map<String, dynamic>.from(item),
+          ));
+        }
+      }
+
+      final savedHistory = data['history'];
+
+      if (savedHistory is Map) {
+        savedHistory.forEach((key, value) {
+          if (value is List) {
+            history[key.toString()] = value
+                .whereType<Map>()
+                .map((p) => PricePoint.fromJson(
+                      Map<String, dynamic>.from(p),
+                    ))
+                .toList();
+          }
+        });
+      }
+
+      robotEnabled = data['robotEnabled'] == true;
+      robotMinPower =
+          (data['robotMinPower'] as num?)?.toDouble() ?? 1.5;
+      robotStopLoss =
+          (data['robotStopLoss'] as num?)?.toDouble() ?? 5;
+      robotTakeProfit =
+          (data['robotTakeProfit'] as num?)?.toDouble() ?? 10;
+      robotQuantity =
+          (data['robotQuantity'] as num?)?.toInt() ?? 10;
+
+      robotPositions.addAll(
+        (data['robotPositions'] as List? ?? [])
+            .map((e) => e.toString()),
+      );
+    } catch (_) {
+      // اگر داده ذخیره‌شده خراب باشد، برنامه از ابتدا اجرا می‌شود.
+    }
+  }
+
+  // ==========================================================
+  // ثبت تاریخچه قیمت
+  // ==========================================================
+
+  void recordHistory(List<Stock> stocks) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    for (final s in stocks) {
+      final price = s.closing > 0 ? s.closing : s.last;
+      if (price <= 0) continue;
+
+      final list = history.putIfAbsent(s.code, () => []);
+
+      // از ثبت چندباره قیمت یکسان در فاصله کوتاه جلوگیری می‌شود.
+      if (list.isNotEmpty) {
+        final last = list.last;
+
+        if (now - last.time < 50000) {
+          if (last.price == price) continue;
+          list[list.length - 1] = PricePoint(now, price);
+          continue;
+        }
+      }
+
+      list.add(PricePoint(now, price));
+
+      // محدودیت حجم داده ذخیره‌شده
+      if (list.length > 1500) {
+        list.removeRange(0, list.length - 1500);
+      }
+    }
+  }
+
+  List<double> pricesFor(Stock s) {
+    return (history[s.code] ?? [])
+        .map((p) => p.price)
+        .where((p) => p > 0)
+        .toList();
+  }
+
+  // ==========================================================
+  // به‌روزرسانی بازار
+  // ==========================================================
+
   void copyClientData(Stock source, Stock destination) {
     destination.realBuyVolume = source.realBuyVolume;
     destination.realSellVolume = source.realSellVolume;
@@ -728,7 +1019,7 @@ class _MainPageState extends State<MainPage> {
   }
 
   Future<void> refreshMarket() async {
-    if (loading) return;
+    if (loading || restoring) return;
 
     setState(() {
       loading = true;
@@ -738,10 +1029,9 @@ class _MainPageState extends State<MainPage> {
     try {
       final freshMarket = await MarketApi.getMarketWatch();
 
+      int clientCount = 0;
       String newClientStatus =
           'اطلاعات حقیقی و حقوقی در دسترس نیست';
-
-      int clientCount = 0;
 
       try {
         clientCount =
@@ -749,34 +1039,44 @@ class _MainPageState extends State<MainPage> {
 
         newClientStatus =
             'اطلاعات حقیقی و حقوقی برای $clientCount نماد دریافت شد';
-      } catch (e) {
+      } catch (_) {
         newClientStatus =
             'دریافت اطلاعات حقیقی و حقوقی ناموفق بود';
       }
 
       final marketByCode = {
-        for (final stock in freshMarket) stock.code: stock,
+        for (final s in freshMarket) s.code: s,
       };
 
-      for (final stock in watchlist) {
-        final fresh = marketByCode[stock.code];
+      // به‌روزرسانی اشیای دیده‌بان و سبد مجازی
+      final uniqueStocks = <String, Stock>{};
+
+      for (final s in watchlist) {
+        uniqueStocks[s.code] = s;
+      }
+
+      for (final h in holdings) {
+        uniqueStocks[h.stock.code] = h.stock;
+      }
+
+      for (final s in uniqueStocks.values) {
+        final fresh = marketByCode[s.code];
 
         if (fresh != null) {
-          stock.last = fresh.last;
-          stock.closing = fresh.closing;
-          stock.yesterday = fresh.yesterday;
-          stock.change = fresh.change;
-          stock.volume = fresh.volume;
-          stock.value = fresh.value;
-          stock.trades = fresh.trades;
-          stock.error = null;
-
-          copyClientData(fresh, stock);
+          s.last = fresh.last;
+          s.closing = fresh.closing;
+          s.yesterday = fresh.yesterday;
+          s.change = fresh.change;
+          s.volume = fresh.volume;
+          s.value = fresh.value;
+          s.trades = fresh.trades;
+          copyClientData(fresh, s);
+          s.error = null;
         } else {
           try {
-            await MarketApi.update(stock);
+            await MarketApi.update(s);
           } catch (_) {
-            stock.error = 'دریافت اطلاعات ناموفق';
+            s.error = 'دریافت اطلاعات ناموفق';
           }
         }
       }
@@ -788,13 +1088,15 @@ class _MainPageState extends State<MainPage> {
         firstLoad = false;
         lastUpdate = DateTime.now();
         clientStatus = newClientStatus;
-
         status =
             'دریافت ${marketStocks.length} نماد انجام شد'
             ' | داده حقیقی: $clientCount نماد';
       });
 
+      recordHistory(freshMarket);
       checkAlerts();
+      runVirtualRobot();
+      await saveState();
     } catch (e) {
       if (!mounted) return;
 
@@ -807,6 +1109,10 @@ class _MainPageState extends State<MainPage> {
       }
     }
   }
+
+  // ==========================================================
+  // دیده‌بان و جست‌وجو
+  // ==========================================================
 
   Future<void> addStock() async {
     final query = searchController.text.trim();
@@ -829,20 +1135,13 @@ class _MainPageState extends State<MainPage> {
       final stock = results.first;
 
       if (watchlist.any((s) => s.code == stock.code)) {
-        showMessage(
-          'این نماد قبلاً به دیده‌بان شخصی اضافه شده است',
-        );
+        showMessage('این نماد قبلاً اضافه شده است');
         return;
       }
 
-      Stock? marketStock;
-
-      for (final item in marketStocks) {
-        if (item.code == stock.code) {
-          marketStock = item;
-          break;
-        }
-      }
+      final marketStock = marketStocks
+          .where((s) => s.code == stock.code)
+          .firstOrNull;
 
       if (marketStock != null) {
         watchlist.add(marketStock);
@@ -851,12 +1150,13 @@ class _MainPageState extends State<MainPage> {
         watchlist.add(stock);
       }
 
-      if (!mounted) return;
+      searchController.clear();
 
       setState(() {
-        searchController.clear();
-        status = 'نماد به دیده‌بان شخصی اضافه شد';
+        status = 'نماد به دیده‌بان اضافه شد';
       });
+
+      await saveState();
     } catch (e) {
       showMessage('خطا در جست‌وجو: $e');
     } finally {
@@ -870,32 +1170,118 @@ class _MainPageState extends State<MainPage> {
       return;
     }
 
-    setState(() {
-      watchlist.add(stock);
-    });
+    setState(() => watchlist.add(stock));
+    saveState();
 
-    showMessage('${stock.symbol} به دیده‌بان شخصی اضافه شد');
+    showMessage('${stock.symbol} به دیده‌بان اضافه شد');
   }
 
+  void removeFromWatchlist(Stock stock) {
+    setState(() {
+      watchlist.removeWhere((s) => s.code == stock.code);
+    });
+
+    saveState();
+  }
+
+  // ==========================================================
+  // هشدارها
+  // ==========================================================
+
   void checkAlerts() {
+    bool changed = false;
+
     for (final alert in alerts) {
       if (alert.triggered) continue;
 
       final price = alert.stock.last;
-
       if (price <= 0) continue;
 
       if ((alert.above && price >= alert.target) ||
           (!alert.above && price <= alert.target)) {
         alert.triggered = true;
+        changed = true;
+
+        showMessage(
+          'هشدار ${alert.stock.symbol}: قیمت به محدوده تعیین‌شده رسید',
+        );
       }
     }
 
-    if (mounted) setState(() {});
+    if (changed && mounted) {
+      setState(() {});
+      saveState();
+    }
   }
 
+  void showAlertDialog(Stock stock) {
+    final controller = TextEditingController();
+    bool above = true;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('هشدار قیمت ${stock.symbol}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'قیمت هدف به ریال',
+                ),
+              ),
+              SwitchListTile(
+                value: above,
+                title: Text(
+                  above ? 'هشدار در قیمت بالاتر' : 'هشدار در قیمت پایین‌تر',
+                ),
+                onChanged: (v) => setDialogState(() => above = v),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('انصراف'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final target = double.tryParse(controller.text);
+
+                if (target != null && target > 0) {
+                  setState(() {
+                    alerts.add(PriceAlert(
+                      stock: stock,
+                      target: target,
+                      above: above,
+                    ));
+                  });
+
+                  saveState();
+                }
+
+                Navigator.pop(dialogContext);
+              },
+              child: const Text('ثبت هشدار'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==========================================================
+  // معاملات مجازی و گزارش
+  // ==========================================================
+
   void buyVirtual(Stock stock, int quantity) {
-    if (quantity <= 0 || stock.last <= 0) return;
+    if (quantity <= 0 || stock.last <= 0) {
+      showMessage('تعداد یا قیمت معتبر نیست');
+      return;
+    }
 
     final cost = stock.last * quantity;
 
@@ -907,8 +1293,8 @@ class _MainPageState extends State<MainPage> {
     setState(() {
       virtualCash -= cost;
 
-      final existing =
-          holdings.where((h) => h.stock.code == stock.code);
+      final existing = holdings
+          .where((h) => h.stock.code == stock.code);
 
       if (existing.isEmpty) {
         holdings.add(VirtualHolding(
@@ -925,30 +1311,58 @@ class _MainPageState extends State<MainPage> {
 
         h.quantity = total;
       }
+
+      trades.insert(
+        0,
+        TradeRecord(
+          symbol: stock.symbol,
+          side: 'خرید',
+          quantity: quantity,
+          price: stock.last,
+          time: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
     });
 
+    saveState();
     showMessage('خرید مجازی ثبت شد');
   }
 
   void sellVirtual(VirtualHolding holding, int quantity) {
     if (quantity <= 0 || quantity > holding.quantity) return;
 
-    final proceeds = holding.stock.last * quantity;
-
-    if (proceeds <= 0) {
+    final price = holding.stock.last;
+    if (price <= 0) {
       showMessage('قیمت معتبر در دسترس نیست');
       return;
     }
 
+    final proceeds = price * quantity;
+    final profit =
+        (price - holding.averagePrice) * quantity;
+
     setState(() {
       virtualCash += proceeds;
       holding.quantity -= quantity;
+
+      trades.insert(
+        0,
+        TradeRecord(
+          symbol: holding.stock.symbol,
+          side: 'فروش',
+          quantity: quantity,
+          price: price,
+          time: DateTime.now().millisecondsSinceEpoch,
+          profit: profit,
+        ),
+      );
 
       if (holding.quantity == 0) {
         holdings.remove(holding);
       }
     });
 
+    saveState();
     showMessage('فروش مجازی ثبت شد');
   }
 
@@ -981,8 +1395,7 @@ class _MainPageState extends State<MainPage> {
           ),
           FilledButton(
             onPressed: () {
-              final quantity =
-                  int.tryParse(controller.text) ?? 0;
+              final quantity = int.tryParse(controller.text) ?? 0;
 
               if (isBuy) {
                 buyVirtual(stock, quantity);
@@ -999,92 +1412,121 @@ class _MainPageState extends State<MainPage> {
     );
   }
 
-  void showAlertDialog(Stock stock) {
-    final controller = TextEditingController();
-    bool above = true;
+  double get portfolioValue => holdings.fold(
+        0,
+        (sum, h) => sum + h.quantity * h.stock.last,
+      );
 
-    showDialog(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text('هشدار قیمت ${stock.symbol}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: controller,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'قیمت هدف به ریال',
-                ),
-              ),
-              SwitchListTile(
-                value: above,
-                title: Text(
-                  above
-                      ? 'هشدار در رسیدن به بالاتر'
-                      : 'هشدار در رسیدن به پایین‌تر',
-                ),
-                onChanged: (v) =>
-                    setDialogState(() => above = v),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('انصراف'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final target =
-                    double.tryParse(controller.text);
+  double get totalPortfolio =>
+      virtualCash + portfolioValue;
 
-                if (target != null && target > 0) {
-                  setState(() {
-                    alerts.add(PriceAlert(
-                      stock: stock,
-                      target: target,
-                      above: above,
-                    ));
-                  });
-                }
+  double get totalUnrealizedProfit => holdings.fold(
+        0,
+        (sum, h) =>
+            sum + (h.stock.last - h.averagePrice) * h.quantity,
+      );
 
-                Navigator.pop(dialogContext);
-              },
-              child: const Text('ثبت هشدار'),
-            ),
-          ],
+  double get totalRealizedProfit => trades
+      .where((t) => t.side == 'فروش')
+      .fold(0, (sum, t) => sum + t.profit);
+
+  // ==========================================================
+  // ربات معامله‌گر مجازی
+  // ==========================================================
+
+  void runVirtualRobot() {
+    if (!robotEnabled || marketStocks.isEmpty) return;
+
+    bool changed = false;
+
+    // مدیریت خروج از موقعیت‌های مجازی ربات
+    final currentHoldings = [...holdings];
+
+    for (final h in currentHoldings) {
+      if (!robotPositions.contains(h.stock.code)) continue;
+
+      if (h.stock.last <= 0 || h.averagePrice <= 0) continue;
+
+      final percent =
+          ((h.stock.last - h.averagePrice) / h.averagePrice) * 100;
+
+      if (percent <= -robotStopLoss ||
+          percent >= robotTakeProfit) {
+        final quantity = h.quantity;
+        sellVirtual(h, quantity);
+        robotPositions.remove(h.stock.code);
+        changed = true;
+      }
+    }
+
+    // ورود آزمایشی به نمادهای واجد شرایط
+    for (final s in marketStocks) {
+      if (robotPositions.contains(s.code)) continue;
+      if (s.last <= 0 || !s.clientDataAvailable) continue;
+      if (s.change <= 0) continue;
+      if (s.netRealMoney <= 0) continue;
+      if (s.buyerPower < robotMinPower) continue;
+
+      final quantity = robotQuantity;
+      final cost = s.last * quantity;
+
+      if (cost > virtualCash) continue;
+
+      buyVirtual(s, quantity);
+      robotPositions.add(s.code);
+      changed = true;
+    }
+
+    if (changed) saveState();
+  }
+
+  // ==========================================================
+  // ابزارهای رابط کاربری
+  // ==========================================================
+
+  Widget sectionTitle(String text) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 19,
+          fontWeight: FontWeight.bold,
         ),
       ),
     );
   }
 
-  Widget stockCard(
-    Stock stock, {
-    bool fromMarket = false,
-  }) {
+  Widget infoCard(String title, String value, {Color? color}) {
+    return Card(
+      child: ListTile(
+        title: Text(title),
+        trailing: Text(
+          value,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: color,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget stockCard(Stock stock, {bool fromMarket = false}) {
     return Card(
       child: ListTile(
         title: Text('${stock.symbol}  ${stock.name}'),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'آخرین معامله: ${money(stock.last)} ریال',
-            ),
-            Text(
-              'قیمت پایانی: ${money(stock.closing)} ریال',
-            ),
+            Text('آخرین معامله: ${money(stock.last)} ریال'),
+            Text('قیمت پایانی: ${money(stock.closing)} ریال'),
             Text('حجم: ${money(stock.volume)}'),
-            Text(
-              'ارزش معاملات: ${money(stock.value)} ریال',
-            ),
+            Text('ارزش معاملات: ${money(stock.value)} ریال'),
             Text('تعداد معاملات: ${stock.trades}'),
             if (stock.clientDataAvailable) ...[
               Text(
-                'قدرت خریدار حقیقی: '
-                '${stock.buyerPower.toStringAsFixed(2)}',
+                'قدرت خریدار حقیقی: ${stock.buyerPower.toStringAsFixed(2)}',
               ),
               Text(
                 '${stock.netRealMoney >= 0 ? 'ورود پول حقیقی' : 'خروج پول حقیقی'}: '
@@ -1103,7 +1545,7 @@ class _MainPageState extends State<MainPage> {
           ],
         ),
         trailing: SizedBox(
-          width: 90,
+          width: 82,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -1123,7 +1565,7 @@ class _MainPageState extends State<MainPage> {
                   } else if (value == 'add') {
                     addToWatchlist(stock);
                   } else if (value == 'remove') {
-                    setState(() => watchlist.remove(stock));
+                    removeFromWatchlist(stock);
                   }
                 },
                 itemBuilder: (_) => [
@@ -1138,12 +1580,12 @@ class _MainPageState extends State<MainPage> {
                   if (fromMarket)
                     const PopupMenuItem(
                       value: 'add',
-                      child: Text('افزودن به دیده‌بان شخصی'),
+                      child: Text('افزودن به دیده‌بان'),
                     ),
                   if (!fromMarket)
                     const PopupMenuItem(
                       value: 'remove',
-                      child: Text('حذف از دیده‌بان شخصی'),
+                      child: Text('حذف از دیده‌بان'),
                     ),
                 ],
               ),
@@ -1154,14 +1596,17 @@ class _MainPageState extends State<MainPage> {
     );
   }
 
-  Widget marketPage() {
-    final query =
-        marketSearchController.text.trim().toLowerCase();
+  // ==========================================================
+  // صفحه دیده‌بان بازار
+  // ==========================================================
 
-    final visibleStocks = marketStocks.where((stock) {
+  Widget marketPage() {
+    final query = marketSearchController.text.trim().toLowerCase();
+
+    final visibleStocks = marketStocks.where((s) {
       return query.isEmpty ||
-          stock.symbol.toLowerCase().contains(query) ||
-          stock.name.toLowerCase().contains(query);
+          s.symbol.toLowerCase().contains(query) ||
+          s.name.toLowerCase().contains(query);
     }).toList();
 
     return Column(
@@ -1208,10 +1653,12 @@ class _MainPageState extends State<MainPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(status),
-              Text(
-                clientStatus,
-                style: const TextStyle(fontSize: 12),
-              ),
+              Text(clientStatus, style: const TextStyle(fontSize: 12)),
+              if (lastUpdate != null)
+                Text(
+                  'آخرین دریافت: ${lastUpdate.toString().substring(0, 19)}',
+                  style: const TextStyle(fontSize: 11),
+                ),
             ],
           ),
         ),
@@ -1238,7 +1685,7 @@ class _MainPageState extends State<MainPage> {
                   child: Text(
                     firstLoad
                         ? 'در انتظار دریافت اطلاعات بازار...'
-                        : 'نمادی برای نمایش وجود ندارد. دریافت بازار را دوباره امتحان کن.',
+                        : 'نمادی برای نمایش وجود ندارد.',
                     textAlign: TextAlign.center,
                   ),
                 )
@@ -1256,112 +1703,73 @@ class _MainPageState extends State<MainPage> {
     );
   }
 
-  // فیلتر واقعی روی کل نمادهای بازار
+  // ==========================================================
+  // فیلتر و غربالگری
+  // ==========================================================
+
   Widget filterPage() {
     final minChange =
         double.tryParse(minChangeController.text) ?? -100;
-
     final minVolume =
         double.tryParse(minVolumeController.text) ?? 0;
-
     final minValue =
         double.tryParse(minValueController.text) ?? 0;
-
-    final minBuyerPower =
+    final minPower =
         double.tryParse(minBuyerPowerController.text) ?? 1.5;
 
-    final filtered = marketStocks.where((stock) {
-      if (stock.change < minChange) return false;
+    final filtered = marketStocks.where((s) {
+      if (s.change < minChange) return false;
+      if (s.volume < minVolume) return false;
+      if (s.value < minValue) return false;
 
-      if (stock.volume < minVolume) return false;
+      if (onlyPositiveChange && s.change <= 0) return false;
 
-      if (stock.value < minValue) return false;
-
-      if (onlyPositiveChange && stock.change <= 0) {
+      if (requireClientData && !s.clientDataAvailable) {
         return false;
       }
 
-      if (requireClientData &&
-          !stock.clientDataAvailable) {
+      if (useBuyerPowerFilter &&
+          (!s.clientDataAvailable || s.buyerPower < minPower)) {
         return false;
       }
 
-      if (useBuyerPowerFilter) {
-        if (!stock.clientDataAvailable) return false;
-
-        if (stock.buyerPower < minBuyerPower) {
-          return false;
-        }
-      }
-
-      if (onlyPositiveMoney) {
-        if (!stock.clientDataAvailable) return false;
-
-        if (stock.netRealMoney <= 0) return false;
+      if (onlyPositiveMoney &&
+          (!s.clientDataAvailable || s.netRealMoney <= 0)) {
+        return false;
       }
 
       return true;
     }).toList();
 
     if (filterSort == 'buyerPower') {
-      filtered.sort(
-        (a, b) => b.buyerPower.compareTo(a.buyerPower),
-      );
+      filtered.sort((a, b) => b.buyerPower.compareTo(a.buyerPower));
     } else if (filterSort == 'money') {
-      filtered.sort(
-        (a, b) => b.netRealMoney.compareTo(a.netRealMoney),
-      );
+      filtered.sort((a, b) => b.netRealMoney.compareTo(a.netRealMoney));
     } else if (filterSort == 'value') {
-      filtered.sort(
-        (a, b) => b.value.compareTo(a.value),
-      );
+      filtered.sort((a, b) => b.value.compareTo(a.value));
     } else if (filterSort == 'volume') {
-      filtered.sort(
-        (a, b) => b.volume.compareTo(a.volume),
-      );
+      filtered.sort((a, b) => b.volume.compareTo(a.volume));
     } else if (filterSort == 'change') {
-      filtered.sort(
-        (a, b) => b.change.compareTo(a.change),
-      );
+      filtered.sort((a, b) => b.change.compareTo(a.change));
     }
 
-    final clientCount = marketStocks
-        .where((s) => s.clientDataAvailable)
-        .length;
+    final clientCount =
+        marketStocks.where((s) => s.clientDataAvailable).length;
 
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        const Text(
-          'غربالگری هوشمند کل بازار',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        const SizedBox(height: 8),
+        sectionTitle('غربالگری هوشمند کل بازار'),
         Text('تعداد کل نمادها: ${marketStocks.length}'),
         Text('نمادهای دارای اطلاعات حقیقی: $clientCount'),
         Text('تعداد نتایج فیلتر: ${filtered.length}'),
         Text(status),
-        const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: loading ? null : refreshMarket,
           icon: const Icon(Icons.refresh),
           label: const Text('به‌روزرسانی اطلاعات بازار'),
         ),
         const Divider(),
-
-        const Text(
-          'شرایط فیلتر',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-
-        const SizedBox(height: 8),
-
         TextField(
           controller: minChangeController,
           keyboardType: const TextInputType.numberWithOptions(
@@ -1371,13 +1779,10 @@ class _MainPageState extends State<MainPage> {
           onChanged: (_) => setState(() {}),
           decoration: const InputDecoration(
             labelText: 'حداقل تغییر قیمت به درصد',
-            helperText: 'برای مثال ۲ یعنی نمادهای با رشد حداقل ۲ درصد',
             border: OutlineInputBorder(),
           ),
         ),
-
         const SizedBox(height: 10),
-
         TextField(
           controller: minVolumeController,
           keyboardType: TextInputType.number,
@@ -1387,9 +1792,7 @@ class _MainPageState extends State<MainPage> {
             border: OutlineInputBorder(),
           ),
         ),
-
         const SizedBox(height: 10),
-
         TextField(
           controller: minValueController,
           keyboardType: TextInputType.number,
@@ -1399,66 +1802,43 @@ class _MainPageState extends State<MainPage> {
             border: OutlineInputBorder(),
           ),
         ),
-
-        const SizedBox(height: 10),
-
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('فقط نمادهای مثبت'),
           value: onlyPositiveChange,
-          onChanged: (value) {
-            setState(() => onlyPositiveChange = value);
-          },
+          onChanged: (v) => setState(() => onlyPositiveChange = v),
         ),
-
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('فقط نمادهای دارای ورود پول حقیقی'),
-          subtitle: const Text(
-            'نمادهایی که خالص خرید حقیقی آن‌ها مثبت است',
-          ),
           value: onlyPositiveMoney,
-          onChanged: (value) {
-            setState(() => onlyPositiveMoney = value);
-          },
+          onChanged: (v) => setState(() => onlyPositiveMoney = v),
         ),
-
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('فقط نمادهای دارای داده حقیقی'),
           value: requireClientData,
-          onChanged: (value) {
-            setState(() => requireClientData = value);
-          },
+          onChanged: (v) => setState(() => requireClientData = v),
         ),
-
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('اعمال حداقل قدرت خریدار'),
           value: useBuyerPowerFilter,
-          onChanged: (value) {
-            setState(() => useBuyerPowerFilter = value);
-          },
+          onChanged: (v) => setState(() => useBuyerPowerFilter = v),
         ),
-
         if (useBuyerPowerFilter)
           TextField(
             controller: minBuyerPowerController,
-            keyboardType:
-                const TextInputType.numberWithOptions(
+            keyboardType: const TextInputType.numberWithOptions(
               decimal: true,
             ),
             onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(
               labelText: 'حداقل قدرت خریدار',
-              helperText:
-                  'برای مثال ۱٫۵ یعنی سرانه خرید حقیقی حداقل ۱٫۵ برابر سرانه فروش باشد',
               border: OutlineInputBorder(),
             ),
           ),
-
         const SizedBox(height: 10),
-
         DropdownButtonFormField<String>(
           value: filterSort,
           decoration: const InputDecoration(
@@ -1487,241 +1867,229 @@ class _MainPageState extends State<MainPage> {
               child: Text('بیشترین درصد تغییر'),
             ),
           ],
-          onChanged: (value) {
-            if (value != null) {
-              setState(() => filterSort = value);
-            }
+          onChanged: (v) {
+            if (v != null) setState(() => filterSort = v);
           },
         ),
-
-        const SizedBox(height: 12),
-
+        const SizedBox(height: 10),
         FilledButton.icon(
           onPressed: () => setState(() {}),
           icon: const Icon(Icons.filter_alt),
           label: const Text('اجرای فیلتر'),
         ),
-
         const Divider(),
-
-        Text(
-          'نتایج غربالگری: ${filtered.length} نماد',
-          style: const TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-
+        sectionTitle('نتایج غربالگری: ${filtered.length} نماد'),
         if (filtered.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(20),
-            child: Text(
-              'با شرایط انتخاب‌شده نمادی پیدا نشد. '
-              'شرایط فیلتر را تغییر بده یا اطلاعات بازار را به‌روزرسانی کن.',
-            ),
-          )
+          const Text('با شرایط انتخاب‌شده نمادی پیدا نشد.')
         else
-          ...filtered.take(100).map((stock) {
-            return Card(
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            stock.symbol,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 17,
+          ...filtered.take(100).map((s) => Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              s.symbol,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 17,
+                              ),
                             ),
                           ),
+                          Text(
+                            '${s.change.toStringAsFixed(2)}٪',
+                            style: TextStyle(
+                              color: changeColor(s.change),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text('قیمت پایانی: ${money(s.closing)} ریال'),
+                      Text(
+                        'حجم: ${money(s.volume)} | '
+                        'ارزش: ${money(s.value)} ریال',
+                      ),
+                      if (s.clientDataAvailable) ...[
+                        Text(
+                          'قدرت خریدار حقیقی: ${s.buyerPower.toStringAsFixed(2)}',
                         ),
                         Text(
-                          '${stock.change.toStringAsFixed(2)}٪',
+                          '${s.netRealMoney >= 0 ? 'ورود' : 'خروج'} پول حقیقی: '
+                          '${money(s.netRealMoney.abs())} ریال'
+                          '${s.netRealMoneyEstimated ? ' (تخمینی)' : ''}',
                           style: TextStyle(
-                            color: changeColor(stock.change),
-                            fontWeight: FontWeight.bold,
+                            color: moneyFlowColor(s.netRealMoney),
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'قیمت پایانی: ${money(stock.closing)} ریال',
-                    ),
-                    Text(
-                      'حجم: ${money(stock.volume)} | '
-                      'ارزش: ${money(stock.value)} ریال',
-                    ),
-                    if (stock.clientDataAvailable) ...[
-                      Text(
-                        'قدرت خریدار حقیقی: '
-                        '${stock.buyerPower.toStringAsFixed(2)}',
-                      ),
-                      Text(
-                        '${stock.netRealMoney >= 0 ? 'ورود پول حقیقی' : 'خروج پول حقیقی'}: '
-                        '${money(stock.netRealMoney.abs())} ریال'
-                        '${stock.netRealMoneyEstimated ? ' (تخمینی)' : ''}',
-                        style: TextStyle(
-                          color: moneyFlowColor(
-                            stock.netRealMoney,
-                          ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () => addToWatchlist(s),
+                          icon: const Icon(Icons.add),
+                          label: const Text('افزودن به دیده‌بان'),
                         ),
                       ),
-                    ] else
-                      const Text(
-                        'اطلاعات حقیقی و حقوقی موجود نیست',
-                        style: TextStyle(color: Colors.orange),
-                      ),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: () => addToWatchlist(stock),
-                        icon: const Icon(Icons.add),
-                        label: const Text('افزودن به دیده‌بان'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
-
-        if (filtered.length > 100)
-          Text(
-            'برای جلوگیری از کندشدن برنامه، ۱۰۰ نتیجه اول نمایش داده شده است. '
-            'تعداد کل نتایج: ${filtered.length}',
-          ),
-
-        const SizedBox(height: 12),
-
-        const Text(
-          'توجه: قدرت خریدار از نسبت سرانه خرید حقیقی به سرانه فروش حقیقی محاسبه می‌شود. '
-          'اگر ارزش خرید و فروش حقیقی در پاسخ منبع موجود نباشد، ورود و خروج پول '
-          'با ضرب اختلاف حجم خرید و فروش حقیقی در قیمت پایانی برآورد می‌شود '
-          'و به‌عنوان مقدار تخمینی نمایش داده می‌شود.',
-        ),
-      ],
-    );
-  }
-
-  Widget technicalPage() {
-    return ListView(
-      padding: const EdgeInsets.all(12),
-      children: [
-        const Text(
-          'تحلیل تکنیکال',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        const Text(
-          'برای محاسبه دقیق RSI، MACD و میانگین‌های متحرک، '
-          'تاریخچه قیمت روزانه یا لحظه‌ای لازم است. '
-          'در حال حاضر داده تاریخی به این برنامه متصل نیست؛ '
-          'بنابراین سیگنال ساختگی تولید نمی‌شود.',
-        ),
-        const Divider(),
-        ...watchlist.map((s) => Card(
-              child: ListTile(
-                title: Text(s.symbol),
-                subtitle: Text(
-                  'قیمت پایانی: ${money(s.closing)} ریال',
-                ),
-                trailing: Text(
-                  '${s.change.toStringAsFixed(2)}٪',
-                  style: TextStyle(
-                    color: changeColor(s.change),
+                    ],
                   ),
                 ),
-              ),
-            )),
+              )),
+        if (filtered.length > 100)
+          Text('۱۰۰ نتیجه اول نمایش داده شده؛ کل نتایج: ${filtered.length}'),
+        const Divider(),
+        const Text(
+          'قدرت خریدار از نسبت سرانه خرید حقیقی به سرانه فروش حقیقی محاسبه می‌شود. '
+          'اگر ارزش خرید و فروش حقیقی در منبع وجود نداشته باشد، خالص پول تخمینی است.',
+        ),
       ],
     );
   }
 
-  Widget fundamentalPage() {
-    return const Padding(
-      padding: EdgeInsets.all(16),
-      child: Text(
-        'تحلیل بنیادی شامل درآمد، سود خالص، حاشیه سود، بدهی، جریان نقدی، '
-        'EPS و نسبت‌های ارزش‌گذاری است. این اطلاعات باید از صورت‌های مالی '
-        'و گزارش‌های رسمی دریافت شوند. منبع بنیادی هنوز متصل نیست.',
-      ),
-    );
-  }
+  // ==========================================================
+  // تحلیل تکنیکال
+  // ==========================================================
 
-  // تابلوخوانی بر اساس اطلاعات حقیقی و حقوقی دریافت‌شده
-  Widget boardPage() {
-    final available = marketStocks
-        .where((s) => s.clientDataAvailable)
-        .toList();
-
-    final byPower = [...available]
-      ..sort(
-        (a, b) => b.buyerPower.compareTo(a.buyerPower),
-      );
-
-    final byMoney = [...available]
-      ..sort(
-        (a, b) => b.netRealMoney.compareTo(a.netRealMoney),
-      );
-
-    final positiveMoney =
-        available.where((s) => s.netRealMoney > 0).length;
-
-    final negativeMoney =
-        available.where((s) => s.netRealMoney < 0).length;
+  Widget technicalPage() {
+    final stocks = watchlist.isNotEmpty ? watchlist : marketStocks.take(30).toList();
 
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
+        sectionTitle('تحلیل تکنیکال'),
         const Text(
-          'تابلوخوانی حقیقی و حقوقی',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-          ),
+          'اندیکاتورها از تاریخچه‌ای محاسبه می‌شوند که برنامه از زمان نصب این نسخه جمع‌آوری می‌کند. '
+          'این داده‌ها جایگزین تاریخچه رسمی روزانه بورس نیستند.',
         ),
-
-        Text('تعداد کل نمادهای بازار: ${marketStocks.length}'),
-
-        Text(
-          'نمادهای دارای اطلاعات حقیقی: ${available.length}',
-        ),
-
-        Text('نمادهای دارای ورود پول حقیقی: $positiveMoney'),
-
-        Text('نمادهای دارای خروج پول حقیقی: $negativeMoney'),
-
         const SizedBox(height: 8),
+        Text(
+          'تعداد نمادهای دارای تاریخچه: '
+          '${history.values.where((v) => v.length >= 2).length}',
+        ),
+        const Divider(),
+        ...stocks.map((s) {
+          final values = pricesFor(s);
+          final ma5 = Indicators.average(values, 5);
+          final ma20 = Indicators.average(values, 20);
+          final rsi = Indicators.rsi(values);
+          final macd = Indicators.macd(values);
 
-        Text(clientStatus),
-
+          return Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    s.symbol,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  Text('قیمت فعلی: ${money(s.last)} ریال'),
+                  Text('تعداد نقاط ذخیره‌شده: ${values.length}'),
+                  Text(
+                    'میانگین ۵ داده: ${ma5 == null ? 'داده کافی نیست' : money(ma5)}',
+                  ),
+                  Text(
+                    'میانگین ۲۰ داده: ${ma20 == null ? 'داده کافی نیست' : money(ma20)}',
+                  ),
+                  Text(
+                    'RSI (۱۴): ${rsi == null ? 'داده کافی نیست' : rsi.toStringAsFixed(2)}',
+                  ),
+                  Text(
+                    'MACD (۱۲ و ۲۶): ${macd == null ? 'داده کافی نیست' : macd.toStringAsFixed(2)}',
+                  ),
+                  if (values.length >= 26)
+                    Text(
+                      ma5 != null && ma20 != null
+                          ? ma5 > ma20
+                              ? 'وضعیت میانگین‌ها: میانگین کوتاه‌مدت بالاتر است'
+                              : 'وضعیت میانگین‌ها: میانگین کوتاه‌مدت پایین‌تر است'
+                          : 'وضعیت میانگین‌ها: نامشخص',
+                    ),
+                ],
+              ),
+            ),
+          );
+        }),
+        const SizedBox(height: 10),
         OutlinedButton.icon(
           onPressed: loading ? null : refreshMarket,
           icon: const Icon(Icons.refresh),
-          label: const Text('به‌روزرسانی اطلاعات تابلو'),
+          label: const Text('دریافت داده جدید برای تاریخچه'),
         ),
+      ],
+    );
+  }
 
-        const Divider(),
+  // ==========================================================
+  // تحلیل بنیادی
+  // ==========================================================
 
+  Widget fundamentalPage() {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        sectionTitle('تحلیل بنیادی'),
         const Text(
-          'بیشترین قدرت خریدار حقیقی',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
-          ),
+          'برای تحلیل بنیادی معتبر باید صورت‌های مالی و گزارش‌های رسمی شرکت‌ها دریافت شوند.',
         ),
+        const SizedBox(height: 10),
+        const Text('اطلاعات موردنیاز:'),
+        const Text('• درآمد عملیاتی و رشد درآمد'),
+        const Text('• سود خالص و حاشیه سود'),
+        const Text('• سود هر سهم (EPS)'),
+        const Text('• بدهی‌ها و جریان نقدی'),
+        const Text('• نسبت‌های P/E و P/S'),
+        const Text('• مقایسه با شرکت‌های هم‌گروه'),
+        const Divider(),
+        const Text(
+          'منبع رسمی صورت‌های مالی هنوز به برنامه متصل نشده است؛ '
+          'بنابراین هیچ عدد بنیادی یا ارزش‌گذاری ساختگی نمایش داده نمی‌شود.',
+        ),
+      ],
+    );
+  }
 
+  // ==========================================================
+  // تابلوخوانی
+  // ==========================================================
+
+  Widget boardPage() {
+    final available =
+        marketStocks.where((s) => s.clientDataAvailable).toList();
+
+    final byPower = [...available]
+      ..sort((a, b) => b.buyerPower.compareTo(a.buyerPower));
+
+    final byMoney = [...available]
+      ..sort((a, b) => b.netRealMoney.compareTo(a.netRealMoney));
+
+    final positive = available.where((s) => s.netRealMoney > 0).length;
+    final negative = available.where((s) => s.netRealMoney < 0).length;
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        sectionTitle('تابلوخوانی حقیقی و حقوقی'),
+        Text('تعداد نمادهای بازار: ${marketStocks.length}'),
+        Text('نمادهای دارای داده حقیقی: ${available.length}'),
+        Text('نمادهای دارای ورود پول: $positive'),
+        Text('نمادهای دارای خروج پول: $negative'),
+        Text(clientStatus),
+        OutlinedButton.icon(
+          onPressed: loading ? null : refreshMarket,
+          icon: const Icon(Icons.refresh),
+          label: const Text('به‌روزرسانی تابلو'),
+        ),
+        const Divider(),
+        sectionTitle('بیشترین قدرت خریدار حقیقی'),
         if (byPower.isEmpty)
-          const Text(
-            'اطلاعات حقیقی و حقوقی هنوز دریافت نشده است.',
-          )
+          const Text('اطلاعات حقیقی و حقوقی موجود نیست.')
         else
           ...byPower.take(30).map((s) => Card(
                 child: ListTile(
@@ -1737,101 +2105,98 @@ class _MainPageState extends State<MainPage> {
                       color: s.buyerPower >= 1
                           ? Colors.greenAccent
                           : Colors.redAccent,
-                      fontWeight: FontWeight.bold,
                     ),
                   ),
                 ),
               )),
-
         const Divider(),
-
-        const Text(
-          'بیشترین خالص ورود پول حقیقی',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-
-        if (byMoney.isEmpty)
-          const Text('اطلاعاتی برای نمایش وجود ندارد.')
-        else
-          ...byMoney.take(30).map((s) => Card(
-                child: ListTile(
-                  title: Text(s.symbol),
-                  subtitle: Text(
-                    '${s.netRealMoneyEstimated ? 'مقدار تخمینی' : 'مقدار محاسبه‌شده از ارزش معاملات'}',
-                  ),
-                  trailing: Text(
-                    '${money(s.netRealMoney)} ریال',
-                    style: TextStyle(
-                      color: moneyFlowColor(s.netRealMoney),
-                    ),
+        sectionTitle('بیشترین خالص ورود پول حقیقی'),
+        ...byMoney.take(30).map((s) => Card(
+              child: ListTile(
+                title: Text(s.symbol),
+                subtitle: Text(
+                  s.netRealMoneyEstimated ? 'مقدار تخمینی' : 'بر اساس ارزش معاملات',
+                ),
+                trailing: Text(
+                  '${money(s.netRealMoney)} ریال',
+                  style: TextStyle(
+                    color: moneyFlowColor(s.netRealMoney),
                   ),
                 ),
-              )),
-
+              ),
+            )),
         const Divider(),
-
         const Text(
-          'راهنمای تابلوخوانی:\n'
-          'قدرت خریدار بالاتر از ۱ یعنی سرانه خرید حقیقی از سرانه فروش حقیقی بیشتر است.\n'
-          'قدرت کمتر از ۱ یعنی سرانه فروش حقیقی بیشتر است.\n'
-          'ورود پول مثبت به معنی بیشتر بودن خرید حقیقی نسبت به فروش حقیقی است.\n'
-          'این اعداد به‌تنهایی معیار قطعی تصمیم‌گیری نیستند.',
+          'قدرت خریدار بالاتر از ۱ یعنی سرانه خرید حقیقی از سرانه فروش بیشتر است. '
+          'این شاخص به‌تنهایی معیار کافی برای ارزیابی یک نماد نیست.',
         ),
       ],
     );
   }
 
+  // ==========================================================
+  // پیش‌بینی بازار
+  // ==========================================================
+
   Widget forecastPage() {
-    return const Padding(
-      padding: EdgeInsets.all(16),
-      child: Text(
-        'بخش پیش‌بینی بازار می‌تواند روند شاخص‌ها، ارزش معاملات، '
-        'عرضه و تقاضا و رفتار نمادها را بررسی کند. '
-        'فعلاً پیش‌بینی عددی یا سیگنال خرید و فروش تولید نمی‌شود.',
-      ),
+    final positive = marketStocks.where((s) => s.change > 0).length;
+    final negative = marketStocks.where((s) => s.change < 0).length;
+    final neutral = marketStocks.length - positive - negative;
+
+    final totalValue =
+        marketStocks.fold<double>(0, (sum, s) => sum + s.value);
+
+    final moneyIn = marketStocks
+        .where((s) => s.clientDataAvailable && s.netRealMoney > 0)
+        .fold<double>(0, (sum, s) => sum + s.netRealMoney);
+
+    final moneyOut = marketStocks
+        .where((s) => s.clientDataAvailable && s.netRealMoney < 0)
+        .fold<double>(0, (sum, s) => sum + s.netRealMoney.abs());
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        sectionTitle('نمای کلی وضعیت بازار'),
+        infoCard('نمادهای مثبت', '$positive', color: Colors.greenAccent),
+        infoCard('نمادهای منفی', '$negative', color: Colors.redAccent),
+        infoCard('نمادهای بدون تغییر', '$neutral'),
+        infoCard('ارزش معاملات بازار', '${money(totalValue)} ریال'),
+        infoCard('مجموع ورود پول حقیقی', '${money(moneyIn)} ریال'),
+        infoCard('مجموع خروج پول حقیقی', '${money(moneyOut)} ریال'),
+        const Divider(),
+        const Text(
+          'این صفحه خلاصه وضعیت فعلی بازار را نمایش می‌دهد و پیش‌بینی قطعی آینده نیست. '
+          'برای تحلیل دقیق‌تر باید داده تاریخی شاخص‌ها و ارزش معاملات نیز متصل شود.',
+        ),
+      ],
     );
   }
 
-  double get portfolioValue => holdings.fold(
-        0,
-        (sum, h) => sum + h.quantity * h.stock.last,
-      );
+  // ==========================================================
+  // سبد مجازی و گزارش
+  // ==========================================================
 
   Widget portfolioPage() {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        const Text(
-          'سبد مجازی',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-          ),
+        sectionTitle('سبد مجازی'),
+        infoCard('موجودی نقد مجازی', '${money(virtualCash)} ریال'),
+        infoCard('ارزش روز دارایی‌ها', '${money(portfolioValue)} ریال'),
+        infoCard('ارزش کل سبد', '${money(totalPortfolio)} ریال'),
+        infoCard(
+          'سود و زیان تحقق‌نیافته',
+          '${money(totalUnrealizedProfit)} ریال',
+          color: changeColor(totalUnrealizedProfit),
         ),
-        Card(
-          child: ListTile(
-            title: const Text('موجودی نقد مجازی'),
-            trailing: Text('${money(virtualCash)} ریال'),
-          ),
-        ),
-        Card(
-          child: ListTile(
-            title: const Text('ارزش روز دارایی مجازی'),
-            trailing: Text('${money(portfolioValue)} ریال'),
-          ),
-        ),
-        Card(
-          child: ListTile(
-            title: const Text('ارزش کل سبد مجازی'),
-            trailing: Text(
-              '${money(virtualCash + portfolioValue)} ریال',
-            ),
-          ),
+        infoCard(
+          'سود و زیان معاملات بسته‌شده',
+          '${money(totalRealizedProfit)} ریال',
+          color: changeColor(totalRealizedProfit),
         ),
         const Divider(),
+        sectionTitle('دارایی‌های مجازی'),
         if (holdings.isEmpty)
           const Text('هنوز دارایی مجازی نداری.')
         else
@@ -1860,58 +2225,250 @@ class _MainPageState extends State<MainPage> {
               ),
             );
           }),
+        const Divider(),
+        sectionTitle('آخرین معاملات مجازی'),
+        if (trades.isEmpty)
+          const Text('هنوز معامله‌ای ثبت نشده است.')
+        else
+          ...trades.take(50).map((t) {
+            final date = DateTime.fromMillisecondsSinceEpoch(t.time);
+
+            return Card(
+              child: ListTile(
+                title: Text('${t.side} ${t.symbol}'),
+                subtitle: Text(
+                  'تعداد: ${t.quantity}\n'
+                  'قیمت: ${money(t.price)} ریال\n'
+                  'زمان: ${date.toString().substring(0, 16)}',
+                ),
+                isThreeLine: true,
+                trailing: t.side == 'فروش'
+                    ? Text(
+                        '${money(t.profit)} ریال',
+                        style: TextStyle(
+                          color: changeColor(t.profit),
+                        ),
+                      )
+                    : const Text(''),
+              ),
+            );
+          }),
         const Text(
-          'تمام معاملات این بخش فرضی هستند و سفارشی به بازار واقعی ارسال نمی‌کنند.',
+          'تمام معاملات این صفحه فرضی هستند و سفارشی به بازار واقعی ارسال نمی‌کنند.',
         ),
       ],
     );
   }
+
+  // ==========================================================
+  // ربات مجازی
+  // ==========================================================
 
   Widget robotPage() {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
+        sectionTitle('ربات معامله‌گر مجازی'),
         const Text(
-          'ربات معامله‌گر مجازی',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        const Text(
-          'این بخش برای تمرین و شبیه‌سازی طراحی شده است. '
-          'اجرای استراتژی‌ها باید فقط روی داده‌های بازار و معاملات فرضی باشد.',
+          'ربات فقط در زمان باز بودن برنامه و پس از دریافت اطلاعات جدید بازار بررسی انجام می‌دهد. '
+          'معاملات آن کاملاً فرضی است.',
         ),
         const Divider(),
-        Text('تعداد نمادهای کل بازار: ${marketStocks.length}'),
-        Text('تعداد نمادهای دیده‌بان شخصی: ${watchlist.length}'),
-        const Text('وضعیت: آماده‌سازی موتور شبیه‌سازی'),
+        SwitchListTile(
+          title: const Text('فعال‌سازی ربات مجازی'),
+          subtitle: Text(
+            robotEnabled ? 'ربات فعال است' : 'ربات غیرفعال است',
+          ),
+          value: robotEnabled,
+          onChanged: (v) {
+            setState(() => robotEnabled = v);
+            saveState();
+          },
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'حداقل قدرت خریدار: ${robotMinPower.toStringAsFixed(2)}',
+        ),
+        Slider(
+          value: robotMinPower.clamp(1, 5),
+          min: 1,
+          max: 5,
+          divisions: 16,
+          label: robotMinPower.toStringAsFixed(2),
+          onChanged: (v) {
+            setState(() => robotMinPower = v);
+          },
+          onChangeEnd: (_) => saveState(),
+        ),
+        Text('حد ضرر مجازی: ${robotStopLoss.toStringAsFixed(1)}٪'),
+        Slider(
+          value: robotStopLoss.clamp(1, 20),
+          min: 1,
+          max: 20,
+          divisions: 19,
+          label: robotStopLoss.toStringAsFixed(1),
+          onChanged: (v) {
+            setState(() => robotStopLoss = v);
+          },
+          onChangeEnd: (_) => saveState(),
+        ),
+        Text('حد سود مجازی: ${robotTakeProfit.toStringAsFixed(1)}٪'),
+        Slider(
+          value: robotTakeProfit.clamp(1, 30),
+          min: 1,
+          max: 30,
+          divisions: 29,
+          label: robotTakeProfit.toStringAsFixed(1),
+          onChanged: (v) {
+            setState(() => robotTakeProfit = v);
+          },
+          onChangeEnd: (_) => saveState(),
+        ),
+        Text('تعداد سهم در هر معامله آزمایشی: $robotQuantity'),
+        Slider(
+          value: robotQuantity.toDouble().clamp(1, 100),
+          min: 1,
+          max: 100,
+          divisions: 99,
+          label: '$robotQuantity',
+          onChanged: (v) {
+            setState(() => robotQuantity = v.round());
+          },
+          onChangeEnd: (_) => saveState(),
+        ),
+        const Divider(),
+        infoCard('وضعیت ربات', robotEnabled ? 'فعال' : 'غیرفعال'),
+        infoCard('موقعیت‌های تحت مدیریت ربات', '${robotPositions.length}'),
+        infoCard('تعداد کل نمادهای بازار', '${marketStocks.length}'),
+        infoCard('موجودی مجازی', '${money(virtualCash)} ریال'),
+        OutlinedButton.icon(
+          onPressed: loading ? null : refreshMarket,
+          icon: const Icon(Icons.refresh),
+          label: const Text('بررسی دوباره بازار'),
+        ),
+        const Divider(),
+        const Text(
+          'شرط ورود آزمایشی: نماد دارای اطلاعات حقیقی باشد، تغییر قیمت مثبت باشد، '
+          'خالص پول حقیقی مثبت باشد و قدرت خریدار از حد تعیین‌شده بیشتر باشد.\n'
+          'خروج آزمایشی با رسیدن به حد سود یا حد ضرر انجام می‌شود.',
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton(
+          onPressed: () {
+            setState(() {
+              robotEnabled = false;
+              robotPositions.clear();
+            });
+            saveState();
+            showMessage('ربات مجازی متوقف شد');
+          },
+          child: const Text('توقف ربات مجازی'),
+        ),
       ],
     );
   }
 
+  // ==========================================================
+  // بک‌تست
+  // ==========================================================
+
   Widget backtestPage() {
-    return const Padding(
-      padding: EdgeInsets.all(16),
-      child: Text(
-        'آزمون و بک‌تست به داده تاریخی معتبر نیاز دارد. '
-        'پس از اتصال تاریخچه قیمت، بازده، افت سرمایه، تعداد معاملات '
-        'و درصد موفقیت استراتژی محاسبه خواهد شد.',
-      ),
+    final candidates = history.entries
+        .where((e) => e.value.length >= 10)
+        .toList();
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        sectionTitle('آزمون و بک‌تست'),
+        const Text(
+          'بک‌تست زیر یک آزمایش ساده روی قیمت‌های ذخیره‌شده در همین گوشی است. '
+          'این داده‌ها از زمان نصب نسخه جدید جمع‌آوری می‌شوند و تاریخچه رسمی کامل بورس نیستند.',
+        ),
+        const Divider(),
+        infoCard('نمادهای دارای حداقل ۱۰ داده', '${candidates.length}'),
+        if (candidates.isEmpty)
+          const Text(
+            'هنوز داده کافی وجود ندارد. برنامه را در چند نوبت به‌روزرسانی کن تا نقاط بیشتری ذخیره شود.',
+          )
+        else
+          ...candidates.map((entry) {
+            final s = findStock(entry.key);
+            final values = entry.value.map((p) => p.price).toList();
+
+            // استراتژی آزمایشی: عبور میانگین ۵ داده از میانگین ۱۰ داده
+            double cash = 1000000;
+            int quantity = 0;
+            int completed = 0;
+
+            for (int i = 10; i < values.length; i++) {
+              final previous = values.sublist(0, i);
+              final ma5 = Indicators.average(previous, 5);
+              final ma10 = Indicators.average(previous, 10);
+
+              if (ma5 == null || ma10 == null) continue;
+
+              final price = values[i];
+              if (price <= 0) continue;
+
+              if (quantity == 0 && ma5 > ma10 && cash >= price) {
+                quantity = (cash / price).floor();
+                cash -= quantity * price;
+              } else if (quantity > 0 && ma5 < ma10) {
+                cash += quantity * price;
+                quantity = 0;
+                completed++;
+              }
+            }
+
+            final lastPrice = values.last;
+            final finalValue = cash + quantity * lastPrice;
+            final profit = finalValue - 1000000;
+            final percent = (profit / 1000000) * 100;
+
+            return Card(
+              child: ListTile(
+                title: Text(s?.symbol ?? entry.key),
+                subtitle: Text(
+                  'تعداد داده: ${values.length}\n'
+                  'معاملات بسته‌شده: $completed\n'
+                  'ارزش نهایی فرضی: ${money(finalValue)} ریال',
+                ),
+                isThreeLine: true,
+                trailing: Text(
+                  '${percent.toStringAsFixed(2)}٪',
+                  style: TextStyle(
+                    color: changeColor(percent),
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            );
+          }),
+        const Divider(),
+        const Text(
+          'سرمایه فرضی بک‌تست یک میلیون ریال است. '
+          'کارمزد، محدودیت دامنه نوسان، صف خرید و فروش، توقف نماد و لغزش قیمت در این نسخه لحاظ نشده‌اند؛ '
+          'پس نتیجه صرفاً آموزشی است.',
+        ),
+        OutlinedButton.icon(
+          onPressed: loading ? null : refreshMarket,
+          icon: const Icon(Icons.refresh),
+          label: const Text('جمع‌آوری داده جدید'),
+        ),
+      ],
     );
   }
+
+  // ==========================================================
+  // هشدارها
+  // ==========================================================
 
   Widget alertsPage() {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        const Text(
-          'هشدارهای بازار',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
+        sectionTitle('هشدارهای بازار'),
         const Text(
           'هشدارها هنگام دریافت اطلاعات جدید بررسی می‌شوند. '
           'برای اعلان در زمان بسته بودن برنامه، سرویس اعلان پس‌زمینه لازم است.',
@@ -1920,37 +2477,63 @@ class _MainPageState extends State<MainPage> {
         if (alerts.isEmpty)
           const Text('هنوز هشداری ثبت نشده است.')
         else
-          ...alerts.map((a) => Card(
-                child: ListTile(
-                  title: Text(a.stock.symbol),
-                  subtitle: Text(
-                    '${a.above ? 'بالاتر از' : 'پایین‌تر از'} '
-                    '${money(a.target)} ریال',
-                  ),
-                  trailing: Text(
-                    a.triggered ? 'فعال شد' : 'در انتظار',
-                    style: TextStyle(
-                      color: a.triggered
-                          ? Colors.greenAccent
-                          : Colors.orange,
-                    ),
-                  ),
+          ...alerts.asMap().entries.map((entry) {
+            final index = entry.key;
+            final a = entry.value;
+
+            return Card(
+              child: ListTile(
+                title: Text(a.stock.symbol),
+                subtitle: Text(
+                  '${a.above ? 'بالاتر از' : 'پایین‌تر از'} '
+                  '${money(a.target)} ریال',
                 ),
-              )),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      a.triggered ? 'فعال شد' : 'در انتظار',
+                      style: TextStyle(
+                        color: a.triggered
+                            ? Colors.greenAccent
+                            : Colors.orange,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () {
+                        setState(() => alerts.removeAt(index));
+                        saveState();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
       ],
     );
   }
+
+  // ==========================================================
+  // عرضه اولیه
+  // ==========================================================
 
   Widget ipoPage() {
     return const Padding(
       padding: EdgeInsets.all(16),
       child: Text(
         'بخش عرضه اولیه برای نمایش اطلاعیه‌های رسمی، تاریخ، دامنه قیمت، '
-        'تعداد قابل تخصیص و یادآوری طراحی شده است. '
-        'منبع رسمی عرضه اولیه هنوز متصل نیست.',
+        'تعداد قابل تخصیص و یادآوری طراحی شده است.\n\n'
+        'در این نسخه هنوز منبع رسمی اطلاعیه‌های عرضه اولیه متصل نشده است؛ '
+        'بنابراین تاریخ یا عرضه اولیه تأییدنشده نمایش داده نمی‌شود.',
       ),
     );
   }
+
+  // ==========================================================
+  // ربات بازار واقعی - غیرفعال
+  // ==========================================================
 
   Widget realRobotPage() {
     return const Padding(
@@ -1969,44 +2552,37 @@ class _MainPageState extends State<MainPage> {
           ),
           SizedBox(height: 12),
           Text(
-            'این بخش غیرفعال است. برنامه سفارش واقعی ارسال نمی‌کند '
-            'و به حساب کارگزاری متصل نمی‌شود. '
-            'معاملات این پروژه در محیط آموزشی و شبیه‌سازی باقی می‌مانند.',
+            'این بخش غیرفعال است. برنامه به حساب کارگزاری متصل نمی‌شود '
+            'و سفارش واقعی ارسال نمی‌کند. تمام معاملات این پروژه آموزشی و مجازی هستند.',
           ),
         ],
       ),
     );
   }
 
+  // ==========================================================
+  // تنظیمات و مدیریت داده
+  // ==========================================================
+
   Widget settingsPage() {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        const Text(
-          'تنظیمات و مدیریت داده‌ها',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-          ),
+        sectionTitle('تنظیمات و مدیریت داده‌ها'),
+        const ListTile(
+          leading: Icon(Icons.timer),
+          title: Text('فاصله به‌روزرسانی بازار'),
+          subtitle: Text('۶۰ ثانیه، تا زمانی که برنامه باز باشد'),
         ),
-        ListTile(
-          leading: const Icon(Icons.timer),
-          title: const Text('فاصله به‌روزرسانی'),
-          subtitle: const Text('۶۰ ثانیه'),
+        const ListTile(
+          leading: Icon(Icons.cloud_sync),
+          title: Text('منبع قیمت'),
+          subtitle: Text('API عمومی TSETMC با منبع جایگزین'),
         ),
-        ListTile(
-          leading: const Icon(Icons.cloud_sync),
-          title: const Text('منبع قیمت'),
-          subtitle: const Text(
-            'API عمومی TSETMC با منبع جایگزین',
-          ),
-        ),
-        ListTile(
-          leading: const Icon(Icons.people),
-          title: const Text('منبع اطلاعات حقیقی و حقوقی'),
-          subtitle: const Text(
-            'TSETMC - ClientType/GetClientTypeAll',
-          ),
+        const ListTile(
+          leading: Icon(Icons.people),
+          title: Text('منبع اطلاعات حقیقی و حقوقی'),
+          subtitle: Text('TSETMC - ClientType/GetClientTypeAll'),
         ),
         ListTile(
           leading: const Icon(Icons.storage),
@@ -2021,6 +2597,11 @@ class _MainPageState extends State<MainPage> {
           ),
         ),
         ListTile(
+          leading: const Icon(Icons.history),
+          title: const Text('تعداد تاریخچه‌های ذخیره‌شده'),
+          subtitle: Text('${history.length} نماد'),
+        ),
+        ListTile(
           leading: const Icon(Icons.access_time),
           title: const Text('آخرین به‌روزرسانی'),
           subtitle: Text(
@@ -2031,8 +2612,7 @@ class _MainPageState extends State<MainPage> {
         ),
         const Divider(),
         const Text(
-          'اطلاعات بازار از منابع عمومی دریافت می‌شود. '
-          'در صورت قطع ارتباط، اطلاعات قبلی نباید زنده تلقی شوند.',
+          'سبد مجازی، دیده‌بان، هشدارها، معاملات و تاریخچه قیمت روی حافظه برنامه ذخیره می‌شوند.',
         ),
         const SizedBox(height: 12),
         OutlinedButton.icon(
@@ -2041,23 +2621,57 @@ class _MainPageState extends State<MainPage> {
           label: const Text('دریافت مجدد کل بازار'),
         ),
         OutlinedButton.icon(
-          onPressed: () {
+          onPressed: () async {
+            final confirm = await showDialog<bool>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: const Text('پاک‌کردن اطلاعات'),
+                content: const Text(
+                  'دیده‌بان، سبد مجازی، هشدارها، معاملات و تاریخچه ذخیره‌شده پاک می‌شوند. ادامه می‌دهی؟',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: const Text('انصراف'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    child: const Text('پاک شود'),
+                  ),
+                ],
+              ),
+            );
+
+            if (confirm != true) return;
+
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.remove(storageKey);
+
             setState(() {
               watchlist.clear();
               holdings.clear();
               alerts.clear();
-              virtualCash = 100000000;
-              status = 'اطلاعات موقت پاک شد';
+              trades.clear();
+              history.clear();
+              robotPositions.clear();
+
+              robotEnabled = false;
+              virtualCash = startingCash;
+              status = 'اطلاعات ذخیره‌شده پاک شد';
             });
+
+            showMessage('اطلاعات برنامه پاک شد');
           },
           icon: const Icon(Icons.delete_outline),
-          label: const Text(
-            'پاک‌کردن دیده‌بان شخصی و سبد مجازی',
-          ),
+          label: const Text('پاک‌کردن همه اطلاعات ذخیره‌شده'),
         ),
       ],
     );
   }
+
+  // ==========================================================
+  // انتخاب صفحه
+  // ==========================================================
 
   Widget currentPage() {
     switch (selectedPage) {
@@ -2094,6 +2708,14 @@ class _MainPageState extends State<MainPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (restoring) {
+      return const Scaffold(
+        body: Center(
+          child: CircularProgressIndicator(),
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Text(pages[selectedPage]),
