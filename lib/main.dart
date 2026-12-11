@@ -53,12 +53,16 @@ class MarketApi {
   static const headers = {
     'User-Agent':
         'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
-    'Accept': 'application/json',
+    'Accept': 'application/json, text/plain, */*',
+    'Referer': 'https://www.tsetmc.com/',
   };
 
   static double num(dynamic value) {
     if (value == null) return 0;
-    return double.tryParse(value.toString()) ?? 0;
+    return double.tryParse(
+          value.toString().replaceAll(',', '').trim(),
+        ) ??
+        0;
   }
 
   static dynamic pick(Map item, List<String> keys) {
@@ -77,7 +81,61 @@ class MarketApi {
     }
   }
 
-  static Future<List<Stock>> getMarketWatch() async {
+  static Stock? parseNewMarketRow(dynamic item) {
+    if (item is! Map) return null;
+
+    final code = (pick(
+      item,
+      ['insCode', 'InsCode', 'instrumentCode'],
+    ) ?? '').toString();
+
+    final symbol = (pick(
+      item,
+      ['lVal18AFC', 'symbol', 'Symbol'],
+    ) ?? '').toString();
+
+    if (code.isEmpty || symbol.isEmpty) return null;
+
+    final stock = Stock(
+      symbol: symbol,
+      name: (pick(
+        item,
+        ['lVal30', 'name', 'Name'],
+      ) ?? '').toString(),
+      code: code,
+    );
+
+    stock.last = num(pick(
+      item,
+      ['pDrCotVal', 'pl', 'lastPrice'],
+    ));
+    stock.closing = num(pick(
+      item,
+      ['pClosing', 'pc', 'closingPrice'],
+    ));
+    stock.yesterday = num(pick(
+      item,
+      ['priceYesterday', 'py', 'yesterdayPrice'],
+    ));
+    stock.volume = num(pick(
+      item,
+      ['qTotTran5J', 'volume'],
+    ));
+    stock.value = num(pick(
+      item,
+      ['qTotCap', 'value'],
+    ));
+    stock.trades = num(pick(
+      item,
+      ['zTotTran', 'trades'],
+    )).toInt();
+
+    calculateChange(stock);
+    return stock;
+  }
+
+  // مسیر اول: دریافت اطلاعات از API جدید
+  static Future<List<Stock>> getNewMarketWatch() async {
     final params = <String, String>{
       'market': '0',
       'industrialGroup': '',
@@ -102,14 +160,18 @@ class MarketApi {
       params,
     );
 
-    final response = await http.get(url, headers: headers)
-        .timeout(const Duration(seconds: 35));
+    final response = await http.get(
+      url,
+      headers: headers,
+    ).timeout(const Duration(seconds: 35));
 
     if (response.statusCode != 200) {
-      throw Exception('خطای سرور بازار: ${response.statusCode}');
+      throw Exception('API جدید: خطای ${response.statusCode}');
     }
 
-    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    final decoded = jsonDecode(
+      utf8.decode(response.bodyBytes),
+    );
 
     dynamic rows;
 
@@ -123,48 +185,144 @@ class MarketApi {
     }
 
     if (rows is! List) {
-      throw Exception('ساختار پاسخ دیده‌بان بازار معتبر نیست');
+      throw Exception('ساختار پاسخ API جدید معتبر نیست');
     }
 
     final result = <Stock>[];
     final seen = <String>{};
 
     for (final item in rows) {
-      if (item is! Map) continue;
+      final stock = parseNewMarketRow(item);
 
-      final code = (pick(item, ['insCode', 'InsCode', 'instrumentCode']) ?? '')
-          .toString();
+      if (stock == null || !seen.add(stock.code)) {
+        continue;
+      }
 
-      final symbol =
-          (pick(item, ['lVal18AFC', 'symbol', 'Symbol']) ?? '').toString();
+      result.add(stock);
+    }
 
-      if (code.isEmpty || symbol.isEmpty || !seen.add(code)) {
+    if (result.isEmpty) {
+      throw Exception('API جدید نمادی برنگرداند');
+    }
+
+    return result;
+  }
+
+  // مسیر دوم: دریافت کامل دیده‌بان از API قدیمی
+  static Future<List<Stock>> getLegacyMarketWatch() async {
+    final url = Uri.https(
+      'old.tsetmc.com',
+      '/tsev2/data/MarketWatchInit.aspx',
+      {
+        'h': '0',
+        'r': '0',
+      },
+    );
+
+    final response = await http.get(
+      url,
+      headers: headers,
+    ).timeout(const Duration(seconds: 50));
+
+    if (response.statusCode != 200) {
+      throw Exception(
+        'منبع جایگزین: خطای ${response.statusCode}',
+      );
+    }
+
+    var raw = utf8.decode(
+      response.bodyBytes,
+      allowMalformed: true,
+    ).trim();
+
+    // بعضی پاسخ‌ها ممکن است پیشوند اضافی داشته باشند.
+    final firstAt = raw.indexOf('@');
+    final percent = raw.indexOf('%');
+
+    if (percent >= 0 &&
+        firstAt >= 0 &&
+        percent < firstAt) {
+      raw = raw.substring(percent + 1);
+    }
+
+    final parts = raw.split('@');
+
+    if (parts.length < 5) {
+      throw Exception('ساختار پاسخ منبع جایگزین معتبر نیست');
+    }
+
+    // بخش سوم پاسخ شامل ردیف‌های قیمت بازار است.
+    final priceRows = parts[2];
+
+    if (priceRows.trim().isEmpty) {
+      throw Exception('منبع جایگزین ردیف قیمت ندارد');
+    }
+
+    final result = <Stock>[];
+    final seen = <String>{};
+
+    for (final row in priceRows.split(';')) {
+      if (row.trim().isEmpty) continue;
+
+      final fields = row.split(',');
+
+      // ساختار قیمت بازار قدیمی ۲۶ ستون دارد.
+      if (fields.length < 14) continue;
+
+      final code = fields[0].trim();
+      final symbol = fields[2].trim();
+      final name = fields[3].trim();
+
+      if (code.isEmpty ||
+          symbol.isEmpty ||
+          !RegExp(r'^\d+$').hasMatch(code) ||
+          !seen.add(code)) {
         continue;
       }
 
       final stock = Stock(
         symbol: symbol,
-        name: (pick(item, ['lVal30', 'name', 'Name']) ?? '').toString(),
+        name: name,
         code: code,
       );
 
-      stock.last = num(pick(item, ['pDrCotVal', 'pl', 'lastPrice']));
-      stock.closing = num(pick(item, ['pClosing', 'pc', 'closingPrice']));
-      stock.yesterday =
-          num(pick(item, ['priceYesterday', 'py', 'yesterdayPrice']));
-      stock.volume = num(pick(item, ['qTotTran5J', 'volume']));
-      stock.value = num(pick(item, ['qTotCap', 'value']));
-      stock.trades = num(pick(item, ['zTotTran', 'trades'])).toInt();
+      // ترتیب ستون‌های پاسخ قدیمی TSETMC:
+      // 6: قیمت پایانی، 7: آخرین معامله
+      // 8: تعداد معاملات، 9: حجم، 10: ارزش
+      // 13: قیمت دیروز
+      stock.closing = num(fields[6]);
+      stock.last = num(fields[7]);
+      stock.trades = num(fields[8]).toInt();
+      stock.volume = num(fields[9]);
+      stock.value = num(fields[10]);
+      stock.yesterday = num(fields[13]);
 
       calculateChange(stock);
       result.add(stock);
     }
 
     if (result.isEmpty) {
-      throw Exception('فهرست بازار خالی است یا اطلاعات قابل شناسایی نیست');
+      throw Exception('منبع جایگزین نماد قابل شناسایی ندارد');
     }
 
     return result;
+  }
+
+  // دریافت بازار: ابتدا API جدید، سپس منبع جایگزین
+  static Future<List<Stock>> getMarketWatch() async {
+    try {
+      return await getNewMarketWatch();
+    } catch (newError) {
+      try {
+        return await getLegacyMarketWatch();
+      } catch (legacyError) {
+        throw Exception(
+          'دریافت بازار از هر دو منبع ناموفق بود.\n'
+          'منبع جدید: $newError\n'
+          'منبع جایگزین: $legacyError',
+        );
+      }
+    }
   }
 
   static Future<List<Stock>> search(String query) async {
@@ -172,16 +330,21 @@ class MarketApi {
       '$base/Instrument/GetInstrumentSearch/${Uri.encodeComponent(query)}',
     );
 
-    final response = await http.get(url, headers: headers)
-        .timeout(const Duration(seconds: 20));
+    final response = await http.get(
+      url,
+      headers: headers,
+    ).timeout(const Duration(seconds: 20));
 
     if (response.statusCode != 200) {
       throw Exception('خطا در جست‌وجوی نماد');
     }
 
-    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    final decoded = jsonDecode(
+      utf8.decode(response.bodyBytes),
+    );
 
-    if (decoded is! Map || decoded['instrumentSearch'] is! List) {
+    if (decoded is! Map ||
+        decoded['instrumentSearch'] is! List) {
       throw Exception('ساختار پاسخ جست‌وجو معتبر نیست');
     }
 
@@ -201,14 +364,18 @@ class MarketApi {
       '$base/ClosingPrice/GetClosingPriceInfo/${stock.code}',
     );
 
-    final response = await http.get(url, headers: headers)
-        .timeout(const Duration(seconds: 20));
+    final response = await http.get(
+      url,
+      headers: headers,
+    ).timeout(const Duration(seconds: 20));
 
     if (response.statusCode != 200) {
       throw Exception('دریافت قیمت ناموفق بود');
     }
 
-    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    final decoded = jsonDecode(
+      utf8.decode(response.bodyBytes),
+    );
 
     if (decoded is! Map) {
       throw Exception('ساختار اطلاعات قیمت معتبر نیست');
@@ -441,9 +608,14 @@ class _MainPageState extends State<MainPage> {
         return;
       }
 
-      final marketStock = marketStocks
-          .where((s) => s.code == stock.code)
-          .firstOrNull;
+      Stock? marketStock;
+
+      for (final item in marketStocks) {
+        if (item.code == stock.code) {
+          marketStock = item;
+          break;
+        }
+      }
 
       if (marketStock != null) {
         watchlist.add(marketStock);
@@ -617,7 +789,9 @@ class _MainPageState extends State<MainPage> {
               SwitchListTile(
                 value: above,
                 title: Text(
-                  above ? 'هشدار در رسیدن به بالاتر' : 'هشدار در رسیدن به پایین‌تر',
+                  above
+                      ? 'هشدار در رسیدن به بالاتر'
+                      : 'هشدار در رسیدن به پایین‌تر',
                 ),
                 onChanged: (v) => setDialogState(() => above = v),
               ),
@@ -823,6 +997,8 @@ class _MainPageState extends State<MainPage> {
   }
 
   Widget filterPage() {
+    // فیلتر مستقیماً روی کل نمادهای بازار اجرا می‌شود.
+    // این فهرست مستقل از دیده‌بان شخصی است.
     final positive = marketStocks.where((s) => s.change > 0).toList();
     final negative = marketStocks.where((s) => s.change < 0).toList();
 
@@ -839,7 +1015,21 @@ class _MainPageState extends State<MainPage> {
           'غربالگری کل بازار',
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
         ),
-        Text('تعداد نمادهای دریافت‌شده: ${marketStocks.length}'),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'تعداد نمادهای دریافت‌شده: ${marketStocks.length}',
+              ),
+            ),
+            IconButton(
+              onPressed: loading ? null : refreshMarket,
+              icon: const Icon(Icons.refresh),
+              tooltip: 'دریافت مجدد نمادهای بازار',
+            ),
+          ],
+        ),
+        Text(status),
         const Divider(),
         Text('نمادهای مثبت: ${positive.length}'),
         ...positive.take(20).map((s) => ListTile(
@@ -873,7 +1063,7 @@ class _MainPageState extends State<MainPage> {
         const SizedBox(height: 12),
         const Text(
           'این فیلترها بر اساس اطلاعات دریافتی از منبع بازار محاسبه می‌شوند. '
-          'کامل‌بودن نمادها به پوشش API وابسته است.',
+          'کامل‌بودن نمادها به پوشش منبع داده وابسته است.',
         ),
       ],
     );
@@ -1145,7 +1335,7 @@ class _MainPageState extends State<MainPage> {
         ListTile(
           leading: const Icon(Icons.cloud_sync),
           title: const Text('منبع قیمت'),
-          subtitle: const Text('API عمومی TSETMC'),
+          subtitle: const Text('API عمومی TSETMC با منبع جایگزین'),
         ),
         ListTile(
           leading: const Icon(Icons.storage),
@@ -1163,7 +1353,7 @@ class _MainPageState extends State<MainPage> {
         ),
         const Divider(),
         const Text(
-          'اطلاعات بازار از API عمومی دریافت می‌شود. '
+          'اطلاعات بازار از منابع عمومی دریافت می‌شود. '
           'در صورت قطع ارتباط، اطلاعات قبلی نباید زنده تلقی شوند.',
         ),
         const SizedBox(height: 12),
